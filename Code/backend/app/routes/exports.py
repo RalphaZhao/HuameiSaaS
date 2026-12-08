@@ -1,9 +1,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
-from app.models.security import ExportJob, ExportRevokeRequest
+from app.models.security import ExportJob, ExportJobList, ExportRevokeRequest
 from app.routes.access_common import AccessRoute
 from app.routes.auth import COOKIE as PLATFORM_COOKIE
 from app.routes.tenant_auth import COOKIE as TENANT_COOKIE
@@ -32,7 +32,7 @@ def export_platform_members(
 ) -> ExportJob:
     job, _ = service.generate_platform(
         "member_directory", request.cookies.get(PLATFORM_COOKIE),
-        idempotency_key, proof, request.state.request_id,
+        idempotency_key, proof, request.state.request_id, request.method, request.url.path,
     )
     return job
 
@@ -44,7 +44,7 @@ def export_platform_audit(
 ) -> ExportJob:
     job, _ = service.generate_platform(
         "audit_events", request.cookies.get(PLATFORM_COOKIE),
-        idempotency_key, proof, request.state.request_id,
+        idempotency_key, proof, request.state.request_id, request.method, request.url.path,
     )
     return job
 
@@ -56,7 +56,7 @@ def export_tenant_members(
 ) -> ExportJob:
     job, _ = service.generate_tenant(
         "member_directory", request.cookies.get(TENANT_COOKIE),
-        idempotency_key, proof, request.state.request_id,
+        idempotency_key, proof, request.state.request_id, request.method, request.url.path,
     )
     return job
 
@@ -68,9 +68,20 @@ def export_tenant_audit(
 ) -> ExportJob:
     job, _ = service.generate_tenant(
         "audit_events", request.cookies.get(TENANT_COOKIE),
-        idempotency_key, proof, request.state.request_id,
+        idempotency_key, proof, request.state.request_id, request.method, request.url.path,
     )
     return job
+
+
+@platform_router.get("", response_model=ExportJobList)
+def platform_jobs(
+    service: Service, request: Request,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> ExportJobList:
+    return service.jobs(
+        "platform", request.cookies.get(PLATFORM_COOKIE), page, page_size,
+    )
 
 
 @platform_router.get("/{job_id}", response_model=ExportJob)
@@ -84,7 +95,7 @@ def download_platform_job(
 ) -> Response:
     data, filename = service.download(
         str(job_id), "platform", request.cookies.get(PLATFORM_COOKIE), proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )
     return _csv_response(data, filename)
 
@@ -99,6 +110,17 @@ def revoke_platform_job(
     )
 
 
+@tenant_router.get("", response_model=ExportJobList)
+def tenant_jobs(
+    service: Service, request: Request,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> ExportJobList:
+    return service.jobs(
+        "tenant", request.cookies.get(TENANT_COOKIE), page, page_size,
+    )
+
+
 @tenant_router.get("/{job_id}", response_model=ExportJob)
 def tenant_job(job_id: UUID, service: Service, request: Request) -> ExportJob:
     return service.job(str(job_id), "tenant", request.cookies.get(TENANT_COOKIE))
@@ -110,7 +132,7 @@ def download_tenant_job(
 ) -> Response:
     data, filename = service.download(
         str(job_id), "tenant", request.cookies.get(TENANT_COOKIE), proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )
     return _csv_response(data, filename)
 

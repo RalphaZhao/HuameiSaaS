@@ -6,7 +6,9 @@ from app.database import Database
 from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
 from app.database.tenant_auth import TenantAuthRepository
-from app.models.security import AuditEventDetail, AuditEventList, AuditEventSummary
+from app.models.security import (
+    AuditEventDetail, AuditEventList, AuditEventSummary, AuditPermissions,
+)
 from app.services.access import (
     AccessError, now_utc, scope_allows_tenant_global, utc,
 )
@@ -17,6 +19,8 @@ from app.services.tenant_auth import TenantAuthService
 
 PLATFORM_READ = "platform.audit.read"
 TENANT_READ = "tenant.audit.read"
+PLATFORM_EXPORT = "platform.audit.export"
+TENANT_EXPORT = "tenant.audit.export"
 
 
 class AuditService:
@@ -30,6 +34,7 @@ class AuditService:
         start_at: datetime | None, end_at: datetime | None, page: int, page_size: int,
     ) -> AuditEventList:
         with self._database.transaction() as connection:
+            can_export = False
             if tenant_id:
                 platform_actor = resolve_platform_actor(connection, token, tenant_id)
                 if (
@@ -38,12 +43,14 @@ class AuditService:
                 ):
                     raise _not_found()
                 tenant_ids = {tenant_id}
+                can_export = TENANT_EXPORT in platform_actor.actions
             else:
                 account, _, now = AuthService.require_session(AuthRepository(connection), token)
                 permissions = PermissionRepository(connection)
                 global_actions = permissions.global_actions(account["id"], now)
                 if PLATFORM_READ in global_actions:
                     tenant_ids = None
+                    can_export = PLATFORM_EXPORT in global_actions
                 else:
                     _, candidates = permissions.authorized_tenant_ids(account["id"], now)
                     tenant_ids = {
@@ -54,11 +61,16 @@ class AuditService:
                             for row in permissions.tenant_scopes(account["id"], item, now)
                         )
                     }
+                    can_export = any(
+                        TENANT_EXPORT in permissions.tenant_actions(account["id"], item, now)
+                        for item in tenant_ids
+                    )
                     if not tenant_ids:
                         raise _not_found()
             return self._list(
                 connection, tenant_ids, action, outcome, actor, target,
                 snapshot_status, role_version, policy_version, start_at, end_at, page, page_size,
+                AuditPermissions(can_read=True, can_export=can_export),
             )
 
     def tenant_events(
@@ -74,6 +86,10 @@ class AuditService:
             return self._list(
                 connection, {context.tenant_id}, action, outcome, actor, target,
                 snapshot_status, role_version, policy_version, start_at, end_at, page, page_size,
+                AuditPermissions(
+                    can_read=True,
+                    can_export=TENANT_EXPORT in context.actions,
+                ),
             )
 
     def platform_detail(self, event_id: int, token: str | None, tenant_id: str | None) -> AuditEventDetail:
@@ -115,6 +131,7 @@ class AuditService:
         actor: str | None, target: str | None, snapshot_status: str | None,
         role_version: int | None, policy_version: int | None,
         start_at: datetime | None, end_at: datetime | None, page: int, page_size: int,
+        permissions: AuditPermissions,
     ) -> AuditEventList:
         conditions, parameters = self._conditions(
             tenant_ids, action, outcome, actor, target, snapshot_status,
@@ -134,7 +151,7 @@ class AuditService:
         )
         return AuditEventList(
             items=[_summary(row) for row in rows],
-            total=int(total), page=page, page_size=page_size,
+            total=int(total), page=page, page_size=page_size, permissions=permissions,
         )
 
     def _detail(self, connection, event_id: int, tenant_ids: set[str] | None) -> AuditEventDetail:

@@ -57,6 +57,16 @@ class SecurityPolicy(ApiModel):
     updated_at: datetime
 
 
+class PolicyPermissions(ApiModel):
+    can_read: bool
+    can_edit: bool
+
+
+class SecurityPolicyResponse(ApiModel):
+    policy: SecurityPolicy
+    permissions: PolicyPermissions
+
+
 class ReauthChallengeCreate(RequestModel):
     surface: Literal["platform", "tenant"] | None = None
     action: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -153,11 +163,17 @@ class AuditEventDetail(AuditEventSummary):
     authorization_snapshot: dict[str, object] | None
 
 
+class AuditPermissions(ApiModel):
+    can_read: bool
+    can_export: bool
+
+
 class AuditEventList(ApiModel):
     items: list[AuditEventSummary]
     total: int
     page: int
     page_size: int
+    permissions: AuditPermissions
 
 
 class ExportJob(ApiModel):
@@ -173,6 +189,13 @@ class ExportJob(ApiModel):
     downloaded_at: datetime | None
     revoked_at: datetime | None
     created_at: datetime
+
+class ExportJobList(ApiModel):
+    items: list[ExportJob]
+    total: int
+    page: int
+    page_size: int
+
 
 class ExportRevokeRequest(RequestModel):
     reason: Reason

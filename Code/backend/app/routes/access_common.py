@@ -67,7 +67,8 @@ def error_response(error, request_id: str) -> JSONResponse:
     retry_after = getattr(error, "retry_after", None)
     if retry_after is not None:
         headers = {"Retry-After": str(retry_after)}
-    return JSONResponse(
-        {"code": error.code, "message": str(error), "requestId": request_id},
-        status_code=error.status, headers=headers,
-    )
+    body = {"code": error.code, "message": str(error), "requestId": request_id}
+    details = getattr(error, "details", None)
+    if details is not None:
+        body["details"] = details
+    return JSONResponse(body, status_code=error.status, headers=headers)

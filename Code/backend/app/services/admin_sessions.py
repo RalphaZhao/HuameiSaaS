@@ -64,7 +64,7 @@ class AdminSessionService:
 
     def revoke_platform_sessions(
         self, account_id: str, token: str | None, data: AdminSessionRevoke,
-        proof: str | None, request_id: str,
+        proof: str | None, request_id: str, request_method: str, request_path: str,
     ) -> RevokedCount:
         actor = None
         try:
@@ -87,6 +87,7 @@ class AdminSessionService:
                     tenant_id=None, session_id=current_session, auth_epoch=int(account["auth_epoch"]),
                     action="platform.session.revoke", resource_type="account_sessions",
                     resource_id=account_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 count = self._revoke_platform(
                     connection, account_id, str(data.session_id) if data.session_id else None, now,
@@ -108,7 +109,7 @@ class AdminSessionService:
 
     def revoke_platform_member_sessions(
         self, tenant_id: str, member_id: str, token: str | None, data: AdminSessionRevoke,
-        proof: str | None, request_id: str,
+        proof: str | None, request_id: str, request_method: str, request_path: str,
     ) -> RevokedCount:
         account: dict | None = None
         try:
@@ -132,6 +133,7 @@ class AdminSessionService:
                     member_id=None, tenant_id=tenant_id, session_id=actor.session_id or "",
                     auth_epoch=int(account["auth_epoch"]), action="tenant.session.revoke",
                     resource_type="member_sessions", resource_id=member_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 now = now_utc()
                 count = self._revoke_tenant(
@@ -156,7 +158,7 @@ class AdminSessionService:
 
     def revoke_tenant_member_sessions(
         self, member_id: str, token: str | None, data: AdminSessionRevoke,
-        proof: str | None, request_id: str,
+        proof: str | None, request_id: str, request_method: str, request_path: str,
     ) -> RevokedCount:
         context = None
         try:
@@ -185,6 +187,7 @@ class AdminSessionService:
                     session_id=context.session_id or "", auth_epoch=int(member["auth_epoch"]),
                     action="tenant.session.revoke", resource_type="member_sessions",
                     resource_id=member_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 now = now_utc()
                 count = self._revoke_tenant(

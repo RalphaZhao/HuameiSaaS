@@ -187,9 +187,23 @@ class ReauthService:
         account_id: str | None, member_id: str | None, tenant_id: str | None,
         session_id: str, auth_epoch: int, action: str, resource_type: str,
         resource_id: str, resource_version: int | None,
+        request_method: str, request_path: str,
     ) -> None:
         if not proof:
-            raise AccessError(428, "REAUTH_REQUIRED", "该操作需要重新验证密码")
+            raise AccessError(
+                428, "REAUTH_REQUIRED", "该操作需要重新验证密码",
+                details={
+                    "reauth": {
+                        "actionCode": action,
+                        "resourceType": resource_type,
+                        "resourceId": resource_id,
+                        "resourceVersion": resource_version,
+                        "surface": actor_type,
+                        "method": request_method.upper(),
+                        "path": request_path,
+                    },
+                },
+            )
         repository = ReauthRepository(connection)
         row = repository.challenge_by_proof(_digest(proof))
         if row is None:

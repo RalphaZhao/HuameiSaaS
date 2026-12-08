@@ -50,7 +50,7 @@ class TenantAuthService:
 
     def login(
         self, data: TenantLoginRequest, user_agent: str | None, request_id: str,
-    ) -> tuple[TenantAccessResponse, str]:
+    ) -> tuple[TenantAccessResponse, str, int]:
         tenant_code = normalize_code(data.tenant_code)
         username = normalize_username(data.username)
         login_key = _digest(f"{tenant_code}\0{username}")
@@ -99,7 +99,10 @@ class TenantAuthService:
                         request_id, "tenant", member["member_id"], None, member["tenant_id"],
                         "tenant.login", "tenant_member", member["member_id"], "success", now,
                     )
-                    return _access_response(member, actions, scopes), token
+                    return (
+                        _access_response(member, actions, scopes), token,
+                        int(lifetime.total_seconds()),
+                    )
                 if count == 0:
                     start_value = now
                 next_count = count + 1
@@ -145,7 +148,7 @@ class TenantAuthService:
 
     def revoke(
         self, token: str | None, session_id: str, reason: str, proof: str | None,
-        request_id: str,
+        request_id: str, request_method: str, request_path: str,
     ) -> bool:
         context = None
         try:
@@ -169,6 +172,7 @@ class TenantAuthService:
                     session_id=context.session_id or "", auth_epoch=int(member["auth_epoch"]),
                     action="tenant.session.revoke", resource_type="tenant_session",
                     resource_id=session_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 now = now_utc()
                 if target["revoked_at"] is None:
@@ -223,7 +227,7 @@ class TenantAuthService:
 
     def activate(
         self, data: InvitationActivateRequest, user_agent: str | None, request_id: str,
-    ) -> tuple[TenantAccessResponse, str]:
+    ) -> tuple[TenantAccessResponse, str, int]:
         try:
             with self._database.transaction() as connection:
                 repository = TenantAuthRepository(connection)
@@ -261,7 +265,10 @@ class TenantAuthService:
                     "member_id": row["member_id"], "username": row["username"],
                     "display_name": row["display_name"],
                 }
-                return _access_response(member, actions, scopes), token
+                return (
+                    _access_response(member, actions, scopes), token,
+                    int(timedelta(minutes=activate_policy.absolute_timeout_minutes).total_seconds()),
+                )
         except AccessError as error:
             record_failure(
                 self._database, request_id=request_id, action="tenant.invitation.activate",

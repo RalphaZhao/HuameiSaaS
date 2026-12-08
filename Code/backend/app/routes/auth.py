@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from app.config import Settings
 from app.models.auth import AccountResponse, LoginRequest, LogoutRequest, RevokeRequest, SessionsResponse
 from app.services.access import AccessError
-from app.services.auth import AuthError, AuthService, SESSION_LIFETIME
+from app.services.auth import AuthError, AuthService
 
 
 COOKIE = "huamei_session"
@@ -53,10 +53,11 @@ class AuthRoute(APIRoute):
 
 def _error_response(error, request_id: str) -> JSONResponse:
     headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
-    return JSONResponse(
-        {"code": error.code, "message": str(error), "requestId": request_id},
-        status_code=error.status, headers=headers,
-    )
+    body = {"code": error.code, "message": str(error), "requestId": request_id}
+    details = getattr(error, "details", None)
+    if details is not None:
+        body["details"] = details
+    return JSONResponse(body, status_code=error.status, headers=headers)
 
 
 def _request_id(request: Request) -> str:
@@ -84,9 +85,9 @@ router = APIRouter(prefix="/auth", route_class=AuthRoute, tags=["平台认证"])
 
 @router.post("/platform/login")
 def login(data: LoginRequest, request: Request, response: Response, auth: Service) -> AccountResponse:
-    account, token = auth.login(data, request.headers.get("user-agent"))
+    account, token, max_age = auth.login(data, request.headers.get("user-agent"))
     response.set_cookie(
-        COOKIE, token, max_age=int(SESSION_LIFETIME.total_seconds()),
+        COOKIE, token, max_age=max_age,
         secure=request.app.state.settings.auth_cookie_secure, httponly=True, samesite="strict",
     )
     return AccountResponse(account=account)
@@ -111,6 +112,7 @@ def revoke(
     response = Response(status_code=204)
     if auth.revoke(
         token, str(session_id), data.reason, proof, request.state.request_id,
+        request.method, request.url.path,
     ):
         _clear_cookie(request, response)
     return response

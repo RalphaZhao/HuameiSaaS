@@ -34,6 +34,8 @@ def platform_events(
     policy_version: Annotated[int | None, Query(alias="policyVersion", ge=0)] = None,
     start_at: Annotated[datetime | None, Query(alias="startAt")] = None,
     end_at: Annotated[datetime | None, Query(alias="endAt")] = None,
+    from_at: Annotated[datetime | None, Query(alias="from")] = None,
+    to_at: Annotated[datetime | None, Query(alias="to")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> AuditEventList:
@@ -41,7 +43,8 @@ def platform_events(
         request.cookies.get(PLATFORM_COOKIE), tenant_id=None, action=action,
         outcome=outcome, actor=actor, target=target, snapshot_status=snapshot_status,
         role_version=role_version, policy_version=policy_version,
-        start_at=start_at, end_at=end_at, page=page, page_size=page_size,
+        start_at=from_at or start_at, end_at=to_at or end_at,
+        page=page, page_size=page_size,
     )
 
 
@@ -55,6 +58,8 @@ def platform_tenant_events(
     policy_version: Annotated[int | None, Query(alias="policyVersion", ge=0)] = None,
     start_at: Annotated[datetime | None, Query(alias="startAt")] = None,
     end_at: Annotated[datetime | None, Query(alias="endAt")] = None,
+    from_at: Annotated[datetime | None, Query(alias="from")] = None,
+    to_at: Annotated[datetime | None, Query(alias="to")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> AuditEventList:
@@ -62,7 +67,8 @@ def platform_tenant_events(
         request.cookies.get(PLATFORM_COOKIE), tenant_id=str(tenant_id), action=action,
         outcome=outcome, actor=actor, target=target, snapshot_status=snapshot_status,
         role_version=role_version, policy_version=policy_version,
-        start_at=start_at, end_at=end_at, page=page, page_size=page_size,
+        start_at=from_at or start_at, end_at=to_at or end_at,
+        page=page, page_size=page_size,
     )
 
 
@@ -90,6 +96,8 @@ def tenant_events(
     policy_version: Annotated[int | None, Query(alias="policyVersion", ge=0)] = None,
     start_at: Annotated[datetime | None, Query(alias="startAt")] = None,
     end_at: Annotated[datetime | None, Query(alias="endAt")] = None,
+    from_at: Annotated[datetime | None, Query(alias="from")] = None,
+    to_at: Annotated[datetime | None, Query(alias="to")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> AuditEventList:
@@ -97,7 +105,8 @@ def tenant_events(
         request.cookies.get(TENANT_COOKIE), action=action, outcome=outcome,
         actor=actor, target=target, snapshot_status=snapshot_status,
         role_version=role_version, policy_version=policy_version,
-        start_at=start_at, end_at=end_at, page=page, page_size=page_size,
+        start_at=from_at or start_at, end_at=to_at or end_at,
+        page=page, page_size=page_size,
     )
 
 

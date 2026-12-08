@@ -37,7 +37,7 @@ def revoke_platform_session(
     data = data.model_copy(update={"session_id": session_id})
     return service.revoke_platform_sessions(
         str(account_id), request.cookies.get(PLATFORM_COOKIE), data, proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )
 
 
@@ -49,7 +49,7 @@ def revoke_platform_sessions(
     data = data.model_copy(update={"session_id": None})
     return service.revoke_platform_sessions(
         str(account_id), request.cookies.get(PLATFORM_COOKIE), data, proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )
 
 
@@ -73,7 +73,7 @@ def revoke_platform_member_session(
     data = data.model_copy(update={"session_id": session_id})
     return service.revoke_platform_member_sessions(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE),
-        data, proof, request.state.request_id,
+        data, proof, request.state.request_id, request.method, request.url.path,
     )
 
 
@@ -88,7 +88,7 @@ def revoke_platform_member_sessions(
     data = data.model_copy(update={"session_id": None})
     return service.revoke_platform_member_sessions(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE),
-        data, proof, request.state.request_id,
+        data, proof, request.state.request_id, request.method, request.url.path,
     )
 
 
@@ -105,7 +105,7 @@ def revoke_tenant_member_session(
     data = data.model_copy(update={"session_id": session_id})
     return service.revoke_tenant_member_sessions(
         str(member_id), request.cookies.get(TENANT_COOKIE), data, proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )
 
 
@@ -117,5 +117,5 @@ def revoke_tenant_member_sessions(
     data = data.model_copy(update={"session_id": None})
     return service.revoke_tenant_member_sessions(
         str(member_id), request.cookies.get(TENANT_COOKIE), data, proof,
-        request.state.request_id,
+        request.state.request_id, request.method, request.url.path,
     )

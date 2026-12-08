@@ -5,7 +5,9 @@ from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
 from app.database.security_policies import SecurityPolicyRepository
 from app.database.tenant_auth import TenantAuthRepository
-from app.models.security import PolicyUpdate, SecurityPolicy
+from app.models.security import (
+    PolicyPermissions, PolicyUpdate, SecurityPolicy, SecurityPolicyResponse,
+)
 from app.services.access import (
     AccessError, now_utc, record_failure, scope_allows_tenant_global, utc,
 )
@@ -26,51 +28,79 @@ class SecurityPolicyService:
         self._database = database
         self._reauth = ReauthService(database)
 
-    def platform_policy(self, token: str | None) -> SecurityPolicy:
+    def platform_policy(self, token: str | None) -> SecurityPolicyResponse:
         with self._database.transaction() as connection:
-            self._platform_actor(connection, token, PLATFORM_READ)
-            return _policy_view(SecurityPolicyRepository(connection).platform_policy())
+            account, _, now, actions = self._platform_actor(connection, token, PLATFORM_READ)
+            policy = SecurityPolicyRepository(connection).platform_policy()
+            return _policy_response(
+                policy, can_read=PLATFORM_READ in actions,
+                can_edit=PLATFORM_MANAGE in actions,
+            )
 
-    def tenant_policy_for_platform(self, tenant_id: str, token: str | None) -> SecurityPolicy:
+    def tenant_policy_for_platform(
+        self, tenant_id: str, token: str | None,
+    ) -> SecurityPolicyResponse:
         with self._database.transaction() as connection:
             actor = resolve_platform_actor(connection, token, tenant_id)
             if TENANT_READ not in actor.actions or not scope_allows_tenant_global(actor):
                 raise _not_found()
-            return _policy_view(SecurityPolicyRepository(connection).tenant_policy(tenant_id))
+            return _policy_response(
+                SecurityPolicyRepository(connection).tenant_policy(tenant_id),
+                can_read=TENANT_READ in actor.actions,
+                can_edit=TENANT_MANAGE in actor.actions,
+            )
 
-    def tenant_policy(self, token: str | None) -> SecurityPolicy:
+    def tenant_policy(self, token: str | None) -> SecurityPolicyResponse:
         with self._database.transaction() as connection:
             context = TenantAuthService.require_session(TenantAuthRepository(connection), token)
             if TENANT_READ not in context.actions or not scope_allows_tenant_global(context):
                 raise _not_found()
-            return _policy_view(SecurityPolicyRepository(connection).tenant_policy(context.tenant_id))
+            return _policy_response(
+                SecurityPolicyRepository(connection).tenant_policy(context.tenant_id),
+                can_read=TENANT_READ in context.actions,
+                can_edit=TENANT_MANAGE in context.actions,
+            )
 
     def update_platform(
         self, token: str | None, data: PolicyUpdate, proof: str | None, request_id: str,
-    ) -> SecurityPolicy:
-        return self._update(None, token, data, proof, request_id, platform=True)
+        request_method: str, request_path: str,
+    ) -> SecurityPolicyResponse:
+        return self._update(
+            None, token, data, proof, request_id, platform=True,
+            request_method=request_method, request_path=request_path,
+        )
 
     def update_tenant_for_platform(
         self, tenant_id: str, token: str | None, data: PolicyUpdate,
-        proof: str | None, request_id: str,
-    ) -> SecurityPolicy:
-        return self._update(tenant_id, token, data, proof, request_id, platform=True)
+        proof: str | None, request_id: str, request_method: str, request_path: str,
+    ) -> SecurityPolicyResponse:
+        return self._update(
+            tenant_id, token, data, proof, request_id, platform=True,
+            request_method=request_method, request_path=request_path,
+        )
 
     def update_tenant(
         self, token: str | None, data: PolicyUpdate, proof: str | None, request_id: str,
-    ) -> SecurityPolicy:
-        return self._update(None, token, data, proof, request_id, platform=False)
+        request_method: str, request_path: str,
+    ) -> SecurityPolicyResponse:
+        return self._update(
+            None, token, data, proof, request_id, platform=False,
+            request_method=request_method, request_path=request_path,
+        )
 
     def _update(
         self, tenant_id: str | None, token: str | None, data: PolicyUpdate,
         proof: str | None, request_id: str, *, platform: bool,
-    ) -> SecurityPolicy:
+        request_method: str, request_path: str,
+    ) -> SecurityPolicyResponse:
         actor_type = "system"
         actor_account_id: str | None = None
         actor_member_id: str | None = None
         audit_tenant_id = tenant_id
         target_id = tenant_id or "platform"
         action = TENANT_MANAGE if tenant_id else PLATFORM_MANAGE
+        can_read = False
+        can_edit = False
         try:
             with self._database.transaction() as connection:
                 policies = SecurityPolicyRepository(connection)
@@ -85,6 +115,8 @@ class SecurityPolicyService:
                     )
                     if PLATFORM_MANAGE not in permissions:
                         raise _not_found()
+                    can_read = PLATFORM_READ in permissions
+                    can_edit = True
                     policy = policies.platform_policy(for_update=True)
                     auth_epoch = int(account["auth_epoch"])
                 elif platform:
@@ -99,6 +131,8 @@ class SecurityPolicyService:
                         or not scope_allows_tenant_global(platform_actor)
                     ):
                         raise _not_found()
+                    can_read = TENANT_READ in platform_actor.actions
+                    can_edit = True
                     policy = policies.tenant_policy(tenant_id, for_update=True)
                     auth_epoch = _account_epoch(connection, platform_actor.account_id)
                     session_id = platform_actor.session_id or ""
@@ -111,6 +145,8 @@ class SecurityPolicyService:
                     actor_member_id = context.member_id
                     if TENANT_MANAGE not in context.actions or not scope_allows_tenant_global(context):
                         raise _not_found()
+                    can_read = TENANT_READ in context.actions
+                    can_edit = True
                     member = TenantAuthRepository(connection).find_session_member(
                         context.tenant_id, context.member_id,
                     )
@@ -133,6 +169,7 @@ class SecurityPolicyService:
                     auth_epoch=auth_epoch, action=action,
                     resource_type="security_policy", resource_id=policy.id,
                     resource_version=policy.version,
+                    request_method=request_method, request_path=request_path,
                 )
                 before = _policy_view(policy).model_dump(mode="json", by_alias=True)
                 policies.update_policy(
@@ -152,7 +189,7 @@ class SecurityPolicyService:
                     after=result.model_dump(mode="json", by_alias=True),
                     policy_version=result.version,
                 )
-                return result
+                return _policy_response(updated, can_read=can_read, can_edit=can_edit)
         except AccessError as error:
             record_failure(
                 self._database, request_id=request_id, action=action,
@@ -169,7 +206,7 @@ class SecurityPolicyService:
         actions = PermissionRepository(connection).global_actions(account["id"], now)
         if action not in actions:
             raise _not_found()
-        return account, session_id, now
+        return account, session_id, now, actions
 
 
 def _account_epoch(connection, account_id: str | None) -> int:
@@ -187,6 +224,15 @@ def _policy_view(policy) -> SecurityPolicy:
     values = asdict(policy)
     values["updated_at"] = utc(policy.updated_at)
     return SecurityPolicy(**values)
+
+
+def _policy_response(
+    policy, *, can_read: bool, can_edit: bool,
+) -> SecurityPolicyResponse:
+    return SecurityPolicyResponse(
+        policy=_policy_view(policy),
+        permissions=PolicyPermissions(can_read=can_read, can_edit=can_edit),
+    )
 
 
 def _not_found() -> AccessError:

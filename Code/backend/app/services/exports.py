@@ -15,7 +15,7 @@ from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
 from app.database.tenant_auth import TenantAuthRepository
 from app.database.tenant_operations import TenantOperationsRepository
-from app.models.security import ExportJob
+from app.models.security import ExportJob, ExportJobList
 from app.services.access import (
     AccessError, now_utc, record_failure, scope_allows_tenant_global, utc,
 )
@@ -47,18 +47,20 @@ class ExportService:
 
     def generate_platform(
         self, kind: str, token: str | None, idempotency_key: str | None,
-        proof: str | None, request_id: str,
+        proof: str | None, request_id: str, request_method: str, request_path: str,
     ) -> tuple[ExportJob, bool]:
         return self._generate(
             "platform", None, kind, token, idempotency_key, proof, request_id,
+            request_method, request_path,
         )
 
     def generate_tenant(
         self, kind: str, token: str | None, idempotency_key: str | None,
-        proof: str | None, request_id: str,
+        proof: str | None, request_id: str, request_method: str, request_path: str,
     ) -> tuple[ExportJob, bool]:
         return self._generate(
             "tenant", None, kind, token, idempotency_key, proof, request_id,
+            request_method, request_path,
         )
 
     def job(self, job_id: str, scope_kind: str, token: str | None) -> ExportJob:
@@ -69,9 +71,48 @@ class ExportService:
             row = self._expire_if_needed(connection, row)
             return _job_view(row)
 
+    def jobs(
+        self, scope_kind: str, token: str | None, page: int, page_size: int,
+    ) -> ExportJobList:
+        with self._database.transaction() as connection:
+            identity = self._identity(connection, scope_kind, token)
+            conditions = ["scope_kind = %s", "creator_actor_type = %s"]
+            parameters: list = [scope_kind, identity["actor_type"]]
+            if identity["actor_type"] == "platform":
+                conditions.append("creator_account_id = %s")
+                parameters.append(identity["account_id"])
+                conditions.append("tenant_id IS NULL")
+            else:
+                conditions.append("tenant_id = %s")
+                parameters.append(identity["tenant_id"])
+                conditions.append("creator_member_id = %s")
+                parameters.append(identity["member_id"])
+            where = " WHERE " + " AND ".join(conditions)
+            total = self._one(
+                connection, "SELECT COUNT(*) AS total FROM export_jobs" + where,
+                tuple(parameters),
+            )["total"]
+            rows = self._all(
+                connection,
+                "SELECT id, kind, status, storage_name, sha256, row_count, download_count, "
+                "max_downloads, expires_at, completed_at, downloaded_at, revoked_at, created_at, "
+                "scope_kind, tenant_id, creator_actor_type, creator_account_id, creator_member_id "
+                "FROM export_jobs" + where +
+                " ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
+                tuple(parameters + [page_size, (page - 1) * page_size]),
+            )
+            now = now_utc()
+            for row in rows:
+                if row["status"] in {"ready", "pending"} and row["expires_at"] <= now:
+                    row["status"] = "expired"
+            return ExportJobList(
+                items=[_job_view(row) for row in rows], total=int(total),
+                page=page, page_size=page_size,
+            )
+
     def download(
         self, job_id: str, scope_kind: str, token: str | None, proof: str | None,
-        request_id: str,
+        request_id: str, request_method: str, request_path: str,
     ) -> tuple[bytes, str]:
         identity: dict | None = None
         try:
@@ -94,6 +135,7 @@ class ExportService:
                     auth_epoch=identity["auth_epoch"],
                     action=f"{scope_kind}.export.download", resource_type="export_job",
                     resource_id=job_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 path = self._path(row["storage_name"])
                 data = path.read_bytes()
@@ -174,12 +216,13 @@ class ExportService:
     def _generate(
         self, scope_kind: str, tenant_id: str | None, kind: str, token: str | None,
         idempotency_key: str | None, proof: str | None, request_id: str,
+        request_method: str, request_path: str,
     ) -> tuple[ExportJob, bool]:
         context: dict = {}
         try:
             return self._generate_inner(
                 scope_kind, tenant_id, kind, token, idempotency_key, proof,
-                request_id, context,
+                request_id, request_method, request_path, context,
             )
         except Exception as error:
             status = getattr(error, "status", None)
@@ -204,7 +247,7 @@ class ExportService:
     def _generate_inner(
         self, scope_kind: str, tenant_id: str | None, kind: str, token: str | None,
         idempotency_key: str | None, proof: str | None, request_id: str,
-        failure_context: dict,
+        request_method: str, request_path: str, failure_context: dict,
     ) -> tuple[ExportJob, bool]:
         if kind not in {"member_directory", "audit_events"}:
             raise AccessError(404, "RESOURCE_NOT_FOUND", "资源不存在或当前账号无权访问")
@@ -251,6 +294,7 @@ class ExportService:
                 action=f"{scope_kind}.export.generate",
                 resource_type=f"export_{kind}",
                 resource_id=tenant_id or "platform", resource_version=None,
+                request_method=request_method, request_path=request_path,
             )
             job_id = str(uuid4())
             self._write(

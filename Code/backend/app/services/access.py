@@ -33,11 +33,15 @@ logger = logging.getLogger(__name__)
 
 
 class AccessError(Exception):
-    def __init__(self, status: int, code: str, message: str, *, retry_after: int | None = None) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, *,
+        retry_after: int | None = None, details: dict | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.retry_after = retry_after
+        self.details = details
 
 
 @dataclass(frozen=True)

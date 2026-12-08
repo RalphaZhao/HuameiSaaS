@@ -35,7 +35,9 @@ class AuthService:
     def __init__(self, database: Database):
         self._database = database
 
-    def login(self, data: LoginRequest, user_agent: str | None) -> tuple[Account, str]:
+    def login(
+        self, data: LoginRequest, user_agent: str | None,
+    ) -> tuple[Account, str, int]:
         username = data.username.lower()
         username_hash = _digest(username)
         with self._database.transaction() as connection:
@@ -76,7 +78,10 @@ class AuthService:
                         now, now + lifetime, account["auth_epoch"], policy.version,
                     )
                     repo.audit("login", "success", now, account_id=account["id"], session_id=session_id)
-                    return _public_account(account), token
+                    return (
+                        _public_account(account), token,
+                        int(lifetime.total_seconds()),
+                    )
                 if count == 0:
                     start_value = now
                 next_count = count + 1
@@ -111,7 +116,7 @@ class AuthService:
 
     def revoke(
         self, token: str | None, target_id: str, reason: str, proof: str | None,
-        request_id: str,
+        request_id: str, request_method: str, request_path: str,
     ) -> bool:
         from app.database.reauth import ReauthRepository
         from app.services.access import AccessError, record_failure
@@ -132,6 +137,7 @@ class AuthService:
                     auth_epoch=int(account["auth_epoch"]),
                     action="platform.session.revoke", resource_type="platform_session",
                     resource_id=target_id, resource_version=None,
+                    request_method=request_method, request_path=request_path,
                 )
                 if target["revoked_at"] is None:
                     repo.revoke_session(target_id, now)
