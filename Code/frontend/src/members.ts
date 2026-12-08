@@ -66,6 +66,7 @@ export interface MemberCreateInput {
 export interface MemberPermissions {
   canRead: boolean
   canManage: boolean
+  canUpdate: boolean
   canInvite: boolean
   canRenew: boolean
   canChangeStatus: boolean

@@ -32,6 +32,7 @@ const member: MemberDetail = {
 const permissions = {
   canRead: true,
   canManage: true,
+  canUpdate: true,
   canInvite: true,
   canRenew: true,
   canChangeStatus: true,

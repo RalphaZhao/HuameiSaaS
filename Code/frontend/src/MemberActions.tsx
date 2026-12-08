@@ -93,7 +93,7 @@ export function MemberDetailPanel(props: {
         <td>{memberScopeLabel(scope, props.visibleScopes)}</td>
         <td>{grantStatusLabels[scope.status ?? 'active']}</td></tr>)}</tbody>
     </table></div>}
-    {props.permissions.canManage && <form className="auth-form member-action" onSubmit={props.onProfile}>
+    {props.permissions.canUpdate && <form className="auth-form member-action" onSubmit={props.onProfile}>
       <h4>修改成员资料</h4><div className="tenant-fields"><label>显示名称<input required value={props.profile.displayName} disabled={props.profileBusy}
         onChange={(event) => props.setProfile({ ...props.profile, displayName: event.target.value })} /></label>
         <label>联系方式<input required value={props.profile.contact} disabled={props.profileBusy}

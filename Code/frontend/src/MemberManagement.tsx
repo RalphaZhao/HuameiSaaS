@@ -18,7 +18,8 @@ import {
   scopeInputFromForm,
   type MemberFormState,
 } from './MemberActions'
-import { handleTenantError, isVersionConflict } from './tenants'
+import { ApiError } from './auth'
+import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 import type { VisibleScope } from './workspace'
 
 const pageSize = 20
@@ -68,7 +69,12 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
       setTotal(result.total)
       setPage(result.page)
     }).catch((failure: unknown) => {
-      if (!controller.signal.aborted) handleTenantError(failure, onExpired, setError)
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
+        setItems([])
+        setTotal(0)
+        setError(tenantError(failure))
+      } else handleTenantError(failure, onExpired, setError)
     }).finally(() => {
       if (!controller.signal.aborted) setPending(false)
     })
@@ -84,7 +90,13 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
       setSelected(data)
       setProfile({ displayName: data.displayName, contact: data.contact })
     }).catch((failure: unknown) => {
-      if (!controller.signal.aborted) handleTenantError(failure, onExpired, setDetailError)
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
+        setSelected(undefined)
+        setItems([])
+        setTotal(0)
+        setError(tenantError(failure))
+      } else handleTenantError(failure, onExpired, setDetailError)
     }).finally(() => {
       if (!controller.signal.aborted) setDetailPending(false)
     })
@@ -241,7 +253,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   }
 
   const pages = Math.max(1, Math.ceil(total / pageSize))
-  const canCreate = permissions.canInvite || permissions.canManage
+  const canCreate = permissions.canInvite
   return (
     <section className={`${embedded ? 'detail-section' : 'panel members-page'}`} aria-labelledby="members-heading">
       <div className="panel-heading">

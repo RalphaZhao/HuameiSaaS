@@ -376,6 +376,7 @@ function MemberPanel({ detail, workspace, onExpired }: { detail: TenantDetailDat
       onExpired={onExpired} embedded permissions={{
         canRead: workspace.permissions.canReadMembers,
         canManage: workspace.permissions.canManageMembers,
+        canUpdate: hasAction(workspace.permissions, memberActions.update),
         canInvite: hasAction(workspace.permissions, memberActions.create),
         canRenew: hasAction(workspace.permissions, memberActions.invitation),
         canChangeStatus: hasAction(workspace.permissions, memberActions.status),

@@ -11,7 +11,8 @@ import {
   type EntityStatus,
   type OrganizationKind,
 } from './organizations'
-import { handleTenantError, isVersionConflict } from './tenants'
+import { ApiError } from './auth'
+import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 import type { VisibleScope } from './workspace'
 
 interface OrganizationPermissions {
@@ -95,7 +96,11 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
         : current)
       setStatusTarget((current) => current ? data.items.find((item) => item.id === current.id) ?? current : current)
     }).catch((failure: unknown) => {
-      if (!controller.signal.aborted) handleTenantError(failure, onExpired, setError)
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
+        setResult({ items: [], total: 0, page: 1, pageSize })
+        setError(tenantError(failure))
+      } else handleTenantError(failure, onExpired, setError)
     }).finally(() => {
       if (!controller.signal.aborted) setPending(false)
     })
