@@ -239,22 +239,24 @@ class TenantAuthService:
         if owner is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         member = repository.find_session_member(owner["tenant_id"], owner["member_id"])
-        if member is None or member["status"] != "active":
+        if member is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         now = now_utc()
+        session = repository.find_owned_session(owner["tenant_id"], owner["member_id"], owner["id"])
+        if session is not None and session["auth_epoch"] != member["auth_epoch"]:
+            raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+        if member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         if (
             member["tenant_status"] not in _VALID_TENANT_STATUSES
             or not member["valid_from"] <= now.date() <= member["valid_until"]
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-        session = repository.find_owned_session(owner["tenant_id"], owner["member_id"], owner["id"])
         if (
             session is None or session["revoked_at"] is not None or session["expires_at"] <= now
             or session["last_seen_at"] <= now - IDLE_TIMEOUT
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-        if session["auth_epoch"] != member["auth_epoch"]:
-            raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
         if touch:
             repository.touch_session(session["id"], now)
         actions = frozenset(repository.resolve_actions(owner["tenant_id"], owner["member_id"], now))

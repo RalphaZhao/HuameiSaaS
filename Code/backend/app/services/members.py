@@ -471,20 +471,24 @@ class MemberService:
         if not actor.member_id:
             return
         member = repository.find_session_member(actor.tenant_id, actor.member_id)
-        if member is None or member["status"] != "active":
+        if member is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         if actor.session_id:
             session = repository.find_owned_session(
                 actor.tenant_id, actor.member_id, actor.session_id,
             )
+            if session is not None and session["auth_epoch"] != member["auth_epoch"]:
+                raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+            if member["status"] != "active":
+                raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
             if (
                 session is None or session["revoked_at"] is not None
                 or session["expires_at"] <= now
             ):
                 raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-            if session["auth_epoch"] != member["auth_epoch"]:
-                raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
             repository.touch_session(actor.session_id, now)
+        elif member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
 
     def _actor(
         self, connection, token: str | None, tenant_id: str, platform: bool, *, touch: bool = True,

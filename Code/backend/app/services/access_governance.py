@@ -105,7 +105,7 @@ class AccessGovernanceService:
                     connection, data.surface, platform_token, tenant_token, ROLE_MANAGE,
                 )
                 repository = AccessGovernanceRepository(connection)
-                role = repository.find_role(role_id, now) if role_id else None
+                role = repository.find_role(role_id, now, for_update=True) if role_id else None
                 if role_id and role is None:
                     raise _not_found()
                 if role:
@@ -168,7 +168,7 @@ class AccessGovernanceService:
                 repository = AccessGovernanceRepository(connection)
                 preview = repository.find_preview(_digest(data.preview_token), for_update=True)
                 self._validate_preview(preview, role_id, actor, data, now)
-                role = repository.find_role(role_id, now) if role_id else None
+                role = repository.find_role(role_id, now, for_update=True) if role_id else None
                 if role_id and role is None:
                     raise _not_found()
                 if role:
@@ -238,7 +238,7 @@ class AccessGovernanceService:
                     connection, surface, platform_token, tenant_token, ROLE_MANAGE,
                 )
                 repository = AccessGovernanceRepository(connection)
-                role = repository.find_role(role_id, now)
+                role = repository.find_role(role_id, now, for_update=True)
                 if role is None:
                     raise _not_found()
                 self._require_access(connection, actor, role, ROLE_MANAGE, now)
@@ -384,9 +384,9 @@ class AccessGovernanceService:
 
     @staticmethod
     def _validate_action_grant(actor: GovernanceActor, action_rows: list[dict]) -> None:
-        required = {row["code"] for row in action_rows if row["is_high_risk"]}
+        required = {row["code"] for row in action_rows}
         if not required <= set(actor.actions):
-            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "不能授予操作者自身不具备的高风险动作")
+            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "不能授予操作者自身不具备的角色动作")
 
     @staticmethod
     def _validate_preview(

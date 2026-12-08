@@ -133,10 +133,14 @@ class AuthService:
             return None
         # Serialize all session changes for one account before reading session state.
         account = repo.lock_account(owner["account_id"])
-        if account is None or account["status"] != "active":
+        if account is None:
             return None
         session = repo.find_owned_session(account["id"], owner["id"])
         now = _now()
+        if session is not None and session["auth_epoch"] != account["auth_epoch"]:
+            raise AuthError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+        if account["status"] != "active":
+            return None
         if (
             session is None
             or session["revoked_at"] is not None
@@ -144,8 +148,6 @@ class AuthService:
             or session["last_seen_at"] <= now - IDLE_TIMEOUT
         ):
             return None
-        if session["auth_epoch"] != account["auth_epoch"]:
-            raise AuthError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
         return account, session["id"], now
 
 

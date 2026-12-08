@@ -125,7 +125,6 @@ class AccountGovernanceService:
             with self._database.transaction() as connection:
                 actor, _, now, _ = self._actor(connection, token, ACCOUNT_MANAGE)
                 repository = AccountGovernanceRepository(connection)
-                repository.lock_admin_role()
                 row = repository.find_account(account_id, for_update=True)
                 if row is None:
                     raise _not_found()
@@ -151,9 +150,9 @@ class AccountGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                actor, _, now, _ = self._actor(connection, token, ACCOUNT_MANAGE)
                 repository = AccountGovernanceRepository(connection)
                 repository.lock_admin_role()
+                actor, _, now, _ = self._actor(connection, token, ACCOUNT_MANAGE)
                 row = repository.find_account(account_id, for_update=True)
                 if row is None:
                     raise _not_found()
@@ -189,9 +188,9 @@ class AccountGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                actor, _, now, actions = self._actor(connection, token, ACCOUNT_MANAGE)
                 repository = AccountGovernanceRepository(connection)
                 admin_role = repository.lock_admin_role()
+                actor, _, now, actions = self._actor(connection, token, ACCOUNT_MANAGE)
                 row = repository.find_account(account_id, for_update=True)
                 if row is None:
                     raise _not_found()
@@ -244,12 +243,14 @@ class AccountGovernanceService:
         now: datetime, requested: list[dict],
     ) -> list[dict]:
         role_ids = [item["role_id"] for item in requested]
-        if len(role_ids) != len(set(role_ids)):
+        binding_keys = [(item["role_id"], item["tenant_id"] or "") for item in requested]
+        if len(binding_keys) != len(set(binding_keys)):
             raise AccessError(409, "DUPLICATE_ROLE_BINDING", "角色绑定重复")
-        roles = {row["id"]: row for row in repository.roles(role_ids, active_only=True)}
-        if len(roles) != len(set(role_ids)):
+        unique_role_ids = list(set(role_ids))
+        roles = {row["id"]: row for row in repository.roles(unique_role_ids, active_only=True)}
+        if len(roles) != len(unique_role_ids):
             raise _not_found()
-        granted_actions = repository.role_actions(role_ids)
+        granted_actions = repository.role_actions(unique_role_ids)
         if any(not granted_actions.get(role_id, set()) <= actions for role_id in role_ids):
             raise AccessError(403, "SCOPE_EXPANSION_DENIED", "授权范围超过操作者权限")
         result = []

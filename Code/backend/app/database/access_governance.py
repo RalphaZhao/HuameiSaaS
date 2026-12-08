@@ -83,14 +83,15 @@ class AccessGovernanceRepository:
             )
         return rows
 
-    def find_role(self, role_id: str, now: datetime) -> dict | None:
+    def find_role(self, role_id: str, now: datetime, *, for_update: bool = False) -> dict | None:
         platform = self._one(
             "SELECT role.id, role.code, role.name, role.description, 'platform' AS surface, "
             "NULL AS tenant_id, NULL AS tenant_name, role.status, role.version, role.created_at, "
             "(SELECT COUNT(DISTINCT binding.account_id) FROM platform_account_role_bindings AS binding "
             " WHERE binding.role_id = role.id AND binding.status = 'active' "
             " AND binding.valid_from <= %s AND (binding.valid_until IS NULL OR binding.valid_until > %s)) "
-            "AS affected_member_count FROM platform_roles AS role WHERE role.id = %s",
+            "AS affected_member_count FROM platform_roles AS role WHERE role.id = %s"
+            + (" FOR UPDATE" if for_update else ""),
             (now, now, role_id),
         )
         if platform:
@@ -107,7 +108,7 @@ class AccessGovernanceRepository:
             " AND grant_row.valid_from <= %s AND grant_row.valid_until > %s "
             " AND member.status = 'active') AS affected_member_count "
             "FROM tenant_roles AS role JOIN tenants AS tenant ON tenant.id = role.tenant_id "
-            "WHERE role.id = %s",
+            "WHERE role.id = %s" + (" FOR UPDATE" if for_update else ""),
             (now, now, role_id),
         )
         if tenant:

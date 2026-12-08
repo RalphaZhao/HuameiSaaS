@@ -106,7 +106,7 @@ class MemberGrantService:
                     if target is None:
                         raise not_found()
                     if target["status"] != "revoked" and self._would_remove_last_admin(
-                        repository, tenant_id, member_id, target, now,
+                        repository, tenant_id, member_id, target, grants, now,
                     ):
                         raise AccessError(409, "LAST_ADMIN_PROTECTED", "不能撤销最后一位租户管理员的全局授权")
                     changed = repository.revoke_grant(tenant_id, member_id, grant_id, data.reason, now)
@@ -345,14 +345,22 @@ class MemberGrantService:
 
     def _would_remove_last_admin(
         self, repository: MemberGrantRepository, tenant_id: str, member_id: str,
-        target: dict, now: datetime,
+        target: dict, grants: list[dict], now: datetime,
     ) -> bool:
         if (
             target["role_code"] != "tenant_admin" or target["scope_type"] != "tenant"
             or target["status"] != "active" or target["valid_from"] > now or target["valid_until"] <= now
         ):
             return False
-        return repository.count_other_tenant_admins(tenant_id, member_id, now) == 0
+        remaining_global = any(
+            row["id"] != target["id"] and row["role_code"] == "tenant_admin"
+            and row["scope_type"] == "tenant" and row["status"] == "active"
+            and row["valid_from"] <= now < row["valid_until"]
+            for row in grants
+        )
+        return not remaining_global and repository.count_other_tenant_admins(
+            tenant_id, member_id, now,
+        ) == 0
 
     def _audit(
         self, connection, request_id: str, actor: ActorContext, action: str, target_id: str,

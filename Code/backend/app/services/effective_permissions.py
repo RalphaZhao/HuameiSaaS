@@ -55,6 +55,8 @@ class EffectivePermissionService:
                         "目标对象与检查范围不一致",
                     )
             if data.subject_type == "platform_account":
+                if not platform:
+                    raise AccessError(404, "RESOURCE_NOT_FOUND", "资源不存在或当前账号无权访问")
                 return self._platform_subject(
                     repository, tenant_id, data, at, valid_chain,
                     organization_id, store_id, department_id,
