@@ -30,7 +30,7 @@ function detail(version: number, legalName: string): TenantDetailData {
     stores: [],
     departments: [],
     members: [],
-    permissions: { canUpdate: true, canChangeStatus: false },
+    permissions: { canUpdate: true, canChangeStatus: false, canReadMembers: true },
   }
 }
 
@@ -101,5 +101,27 @@ describe('TenantDetail', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('服务资料已更新。')
     expect(screen.getByLabelText('服务主体')).toHaveValue('已保存主体')
     expect(screen.getByText('资料版本 4')).toBeInTheDocument()
+  })
+
+  it('无成员读取权限时显示权限态而不是空结果', async () => {
+    const data = detail(1, '测试服务主体')
+    data.permissions.canReadMembers = false
+    data.members = []
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, data))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <TenantDetail
+        tenantId="tenant-1"
+        tab="members"
+        onTabChange={vi.fn()}
+        onBack={vi.fn()}
+        onExpired={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('无权限查看租户成员。')).toBeInTheDocument()
+    expect(screen.queryByText('暂无租户成员。')).not.toBeInTheDocument()
   })
 })

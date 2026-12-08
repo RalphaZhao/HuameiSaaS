@@ -42,7 +42,7 @@ function membersDetail(): TenantDetail {
         expiresAt: '2026-12-15T12:00:00Z',
       },
     }],
-    permissions: { canUpdate: true, canChangeStatus: true },
+    permissions: { canUpdate: true, canChangeStatus: true, canReadMembers: true },
   }
 }
 

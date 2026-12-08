@@ -71,6 +71,7 @@ export interface TenantMember {
 export interface TenantPermissions {
   canUpdate: boolean
   canChangeStatus: boolean
+  canReadMembers: boolean
 }
 
 export interface TenantDetail {

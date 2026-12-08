@@ -118,7 +118,9 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
         {tab === 'organization' && (
           <OrganizationPanel organizations={detail.organizations} stores={detail.stores} departments={detail.departments} />
         )}
-        {tab === 'members' && <MembersPanel members={detail.members} />}
+        {tab === 'members' && (
+          <MembersPanel members={detail.members} canRead={detail.permissions.canReadMembers} />
+        )}
       </div>
     </section>
   )
@@ -371,7 +373,15 @@ function invitationStatusLabel(status: InvitationStatus): string {
   return invitationLabels[status] ?? '邀请状态待确认'
 }
 
-function MembersPanel({ members }: { members: TenantMember[] }) {
+function MembersPanel({ members, canRead }: { members: TenantMember[]; canRead: boolean }) {
+  if (!canRead) {
+    return (
+      <section className="detail-section" aria-labelledby="members-permission-heading">
+        <h3 id="members-permission-heading">租户成员</h3>
+        <p className="permission-note" role="status">无权限查看租户成员。</p>
+      </section>
+    )
+  }
   if (members.length === 0) return <p className="empty-inline">暂无租户成员。</p>
   return (
     <section className="detail-section">
