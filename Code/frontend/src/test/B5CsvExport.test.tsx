@@ -22,6 +22,7 @@ describe('B5 CSV 导出', () => {
     let created = 0
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
       const url = String(input)
+      if (url === '/api/tenant/exports') return response(200, { items: [] })
       if (url === '/api/tenant/exports/audit-events') {
         created += 1
         return response(201, { ...baseTask, id: created === 1 ? 'export-1' : 'export-2',
@@ -40,9 +41,10 @@ describe('B5 CSV 导出', () => {
     await user.click(screen.getByRole('button', { name: '生成 CSV' }))
     expect(await screen.findByText('已撤销')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '下载' })).not.toBeInTheDocument()
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/tenant/exports/audit-events')
-    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ 'Content-Type': 'application/json' })
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Idempotency-Key')).toBeTruthy()
+    const createCall = fetchMock.mock.calls.find((call) => String(call[0]) === '/api/tenant/exports/audit-events') as [string, RequestInit]
+    expect(createCall[0]).toBe('/api/tenant/exports/audit-events')
+    expect(createCall[1].headers).toMatchObject({ 'Content-Type': 'application/json' })
+    expect(new Headers(createCall[1].headers).get('Idempotency-Key')).toBeTruthy()
   })
 
   it('下载发送 POST JSON，428 时按真实 reauth 上下文复核后重试', async () => {
@@ -98,5 +100,19 @@ describe('B5 CSV 导出', () => {
     render(<CsvExportPanel context={{ audience: 'tenant', kind: 'audit' }} onExpired={vi.fn()} />)
     expect(screen.queryByRole('button', { name: '生成 CSV' })).not.toBeInTheDocument()
     expect(screen.getByText('本会话尚未创建导出任务。')).toBeInTheDocument()
+  })
+
+  it('刷新恢复列表中的 ready 任务后仍可下载', async () => {
+    const ready = { ...baseTask, kind: 'member_directory', status: 'ready' }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => response(200, { items: [ready] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const first = render(<CsvExportPanel context={{ audience: 'platform', kind: 'members' }} canDownload onExpired={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: '下载' })).toBeInTheDocument()
+    first.unmount()
+    render(<CsvExportPanel context={{ audience: 'platform', kind: 'members' }} canDownload onExpired={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: '下载' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]) === '/api/platform/exports').length).toBeGreaterThanOrEqual(2)
   })
 })

@@ -19,12 +19,28 @@ export function CsvExportPanel({
   onExpired: () => void
 }) {
   const [tasks, setTasks] = useState<ExportTask[]>([])
+  const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [revoking, setRevoking] = useState<ExportTask>()
   const [reason, setReason] = useState('')
   const idempotency = useRef(new IdempotencyKeys())
+
+  useEffect(() => {
+    if (!canGenerate && !canDownload && !canRevoke) return
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    exportApi.list(context, controller.signal).then((data) => {
+      setTasks((current) => mergeTasks(data.items.filter((task) => task.kind === context.kind), current))
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(context.audience === 'tenant' ? tenantError(failure) : accessError(failure))
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false)
+    })
+    return () => controller.abort()
+  }, [canDownload, canGenerate, canRevoke, context.audience, context.kind, context.tenantId])
 
   useEffect(() => {
     const pending = tasks.filter((task) => task.status === 'pending' || task.status === 'running')
@@ -118,7 +134,9 @@ export function CsvExportPanel({
       <p>任务仅在本会话创建；生成和下载均重新校验权限与身份，私有存储路径不会展示。</p></div>
       {canGenerate && <button className="primary-button" disabled={busy} onClick={generate}>{busy ? '正在提交' : '生成 CSV'}</button>}
     </div>
-    {tasks.length === 0 ? <p className="empty-inline">本会话尚未创建导出任务。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
+    {loading && <p role="status">正在加载导出任务</p>}
+    {!loading && !error && tasks.length === 0 && <p className="empty-inline">本会话尚未创建导出任务。</p>}
+    {tasks.length > 0 && <div className="tenant-table-wrap"><table className="tenant-table">
       <thead><tr><th>类型</th><th>状态</th><th>创建时间</th><th>到期时间</th><th>操作</th></tr></thead>
       <tbody>{tasks.map((task) => <tr key={task.id}>
         <td>{task.kind === 'members' ? '成员目录' : '操作记录'}</td><td>{exportStatusLabels[task.status]}</td>
@@ -137,6 +155,13 @@ export function CsvExportPanel({
     {error && <p className="auth-error" role="alert">{error}</p>}
     {notice && <p className="success-message" role="status">{notice}</p>}
   </section>
+}
+
+function mergeTasks(incoming: ExportTask[], current: ExportTask[]): ExportTask[] {
+  const byId = new Map<string, ExportTask>()
+  for (const task of incoming) byId.set(task.id, task)
+  for (const task of current) byId.set(task.id, task)
+  return [...byId.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt))
 }
 
 const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })

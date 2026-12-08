@@ -56,6 +56,8 @@ const b3Codes = [
   'REAUTH_REQUIRED',
   'REAUTH_CHALLENGE_EXPIRED',
   'REAUTH_PROOF_EXPIRED',
+  'REAUTH_PROOF_INVALID',
+  'REAUTH_INVALID_PROOF',
   'REAUTH_PROOF_USED',
   'REAUTH_PROOF_STALE',
   'REAUTH_SURFACE_REQUIRED',
@@ -90,6 +92,7 @@ const b3Codes = [
   'EXPORT_JOB_EXPIRED',
   'EXPORT_JOB_REVOKED',
   'EXPORT_DOWNLOAD_FORBIDDEN',
+  'EXPORT_UNAVAILABLE',
   'EXPORT_NOT_DOWNLOADABLE',
   'EXPORT_INTEGRITY_FAILED',
   'IDEMPOTENCY_IN_PROGRESS',
@@ -131,5 +134,10 @@ describe('B3 error mappings', () => {
 
   it('激活流程的密码规则错误显示统一安全要求', () => {
     expect(accessError(new ApiError(422, 'PASSWORD_POLICY', 'raw server message'))).toContain('至少三类')
+  })
+
+  it('复核证明失效与导出服务不可用使用明确中文提示', () => {
+    expect(tenantError(new ApiError(409, 'REAUTH_PROOF_INVALID', 'invalid'))).toContain('身份复核证明无效')
+    expect(accessError(new ApiError(503, 'EXPORT_UNAVAILABLE', 'unavailable'))).toContain('导出服务暂时不可用')
   })
 })

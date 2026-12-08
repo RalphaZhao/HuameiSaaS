@@ -52,7 +52,7 @@ describe('B5 安全策略页', () => {
   it('版本冲突保留本地输入并支持刷新最新策略', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(response(200, { policy, permissions: { canRead: true, canEdit: true } }))
-      .mockResolvedValueOnce(response(409, { code: 'SECURITY_POLICY_CONFLICT' }))
+      .mockResolvedValueOnce(response(409, { code: 'VERSION_CONFLICT' }))
       .mockResolvedValueOnce(response(200, {
         policy: { ...policy, idleTimeoutMinutes: 60, version: 3 }, permissions: { canRead: true, canEdit: true },
       }))
@@ -63,7 +63,7 @@ describe('B5 安全策略页', () => {
     const idle = await screen.findByLabelText('空闲超时（分钟）')
     fireEvent.change(idle, { target: { value: '75' } })
     await user.click(screen.getByRole('button', { name: '保存安全策略' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('安全策略已被更新')
+    expect(await screen.findByRole('alert')).toHaveTextContent('资料已被其他人更新')
     expect(screen.getByLabelText('空闲超时（分钟）')).toHaveValue(75)
     await user.click(screen.getByRole('button', { name: '刷新最新策略' }))
     await waitFor(() => expect(screen.getByLabelText('空闲超时（分钟）')).toHaveValue(60))
@@ -76,6 +76,19 @@ describe('B5 安全策略页', () => {
     render(<SecurityPolicyPage audience="tenant" onExpired={vi.fn()} />)
     expect(await screen.findByText('当前账号无权限查看安全策略。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存安全策略' })).not.toBeInTheDocument()
+  })
+
+  it('其他 409 使用统一错误映射，不显示版本冲突刷新按钮', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, { policy, permissions: { canRead: true, canEdit: true } }))
+      .mockResolvedValueOnce(response(409, { code: 'SECURITY_POLICY_CONFLICT' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<SecurityPolicyPage audience="platform" onExpired={vi.fn()} />)
+    await screen.findByLabelText('空闲超时（分钟）')
+    await user.click(screen.getByRole('button', { name: '保存安全策略' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('安全策略已被更新')
+    expect(screen.queryByRole('button', { name: '刷新最新策略' })).not.toBeInTheDocument()
   })
 
   it('优先消费 permissions，并在旧直接策略响应下使用工作区 canEdit 兜底', async () => {

@@ -72,11 +72,7 @@ export function SecurityPolicyPage({ audience, onExpired, fallbackCanRead = true
       setNotice('安全策略已保存。高风险变更如触发复核，已完成身份验证。')
     } catch (failure) {
       setConflict(failure instanceof ApiError && (
-        failure.code === 'VERSION_CONFLICT'
-        || failure.code === 'SECURITY_POLICY_CONFLICT'
-        || failure.code === 'POLICY_VERSION_CONFLICT'
-        || failure.code === 'SECURITY_POLICY_VERSION_CONFLICT'
-        || failure.status === 409
+        failure.code === 'POLICY_VERSION_CONFLICT' || failure.code === 'VERSION_CONFLICT'
       ))
       if (failure instanceof ApiError && failure.status === 401) onExpired()
       else setError(audience === 'tenant' ? tenantError(failure) : accessError(failure))

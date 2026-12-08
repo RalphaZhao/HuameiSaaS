@@ -105,6 +105,10 @@ export interface ExportTask {
   maxDownloads: number
 }
 
+export interface ExportTaskList {
+  items: ExportTask[]
+}
+
 export interface ExportContext {
   audience: GovernanceAudience
   tenantId?: string
@@ -120,6 +124,10 @@ function exportCreatePath(context: ExportContext): string {
 }
 
 export const exportApi = {
+  list: async (context: ExportContext, signal?: AbortSignal): Promise<ExportTaskList> => {
+    const data = await apiRequest<unknown>(exportBase(context), { signal })
+    return { items: normalizeExportList(data) }
+  },
   create: async (context: ExportContext, idempotencyKey: string): Promise<ExportTask> => {
     const data = await apiRequest<unknown>(exportCreatePath(context), {
       method: 'POST',
@@ -170,6 +178,12 @@ function normalizeAuditList(value: unknown): AuditList {
     },
     permissionEnvelope: record.permissions !== undefined,
   }
+}
+
+function normalizeExportList(value: unknown): ExportTask[] {
+  if (Array.isArray(value)) return value.map(normalizeExportTask)
+  const record = objectValue(value)
+  return Array.isArray(record.items) ? record.items.map(normalizeExportTask) : []
 }
 
 function normalizeAuditRecord(value: unknown): AuditRecord {
