@@ -1,5 +1,17 @@
 import { b3ErrorMessage } from './errors'
 
+export type AuthDomain = 'platform' | 'tenant'
+
+type AuthEpochStaleListener = (domain: AuthDomain) => void
+let authEpochStaleListener: AuthEpochStaleListener | undefined
+
+export function subscribeAuthEpochStale(listener: AuthEpochStaleListener): () => void {
+  authEpochStaleListener = listener
+  return () => {
+    if (authEpochStaleListener === listener) authEpochStaleListener = undefined
+  }
+}
+
 export interface Account {
   id: string
   username: string
@@ -55,7 +67,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   if (!response.ok) {
     const data: unknown = await response.json().catch(() => null)
     const retryAfter = Number(response.headers.get('Retry-After'))
-    throw new ApiError(
+    const error = new ApiError(
       response.status,
       responseField(data, 'code'),
       responseField(data, 'message') ?? '请求失败，请稍后重试。',
@@ -65,6 +77,10 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
         retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
       },
     )
+    if (error.status === 401 && error.code === 'AUTH_EPOCH_STALE') {
+      authEpochStaleListener?.(path.startsWith('/tenant') ? 'tenant' : 'platform')
+    }
+    throw error
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }

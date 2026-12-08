@@ -160,6 +160,7 @@ export function tenantError(error: unknown): string {
     case 403: return '当前账号无权执行此操作。'
     case 404: return '租户不存在或当前账号无权查看。'
     case 422: return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
+    case 428: return '保存前必须先打开并确认最新差异预览。'
     case 503: return '租户服务暂时不可用，请稍后重试。'
   }
   return error.status === 409 ? '数据发生冲突，请刷新后重试。' : authError(error)
