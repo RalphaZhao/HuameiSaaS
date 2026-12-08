@@ -2,6 +2,9 @@ import asyncio
 import json
 import os
 import secrets
+import threading
+import time
+from datetime import UTC, datetime
 from contextlib import AsyncExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,8 +15,9 @@ from uuid import uuid4
 from httpx import ASGITransport, AsyncClient
 
 from app.cli import (
-    assign_platform_role, create_platform_account, export_tenant_invitation_token,
-    issue_tenant_invitation, migrate, retry_invitation_outbox,
+    assign_platform_role, assign_tenant_admin_scope, create_platform_account,
+    export_tenant_invitation_token, issue_tenant_invitation, migrate,
+    retry_invitation_outbox,
 )
 from app.database import Database
 from app.main import create_app
@@ -433,9 +437,10 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
 
     async def test_narrow_store_and_department_scope_management(self) -> None:
         async def create_scoped_client(label: str, store_id: str | None, department_id: str | None):
+            scope_type = "department" if department_id else ("store" if store_id else "organization")
             response = await self.tenant.post("/tenant/members", json={
                 "username": label + "-" + secrets.token_hex(4), "displayName": label,
-                "contact": "13200000000", "roleId": self.role_id,
+                "contact": "13200000000", "roleId": self.role_id, "scopeType": scope_type,
                 "organizationId": self.initial_org_id, "storeId": store_id,
                 "departmentId": department_id,
             }, headers={"Idempotency-Key": str(uuid4())})
@@ -447,9 +452,11 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
                 "token": token, "password": self.password,
             })
             self.assertEqual(activation.status_code, 200, activation.text)
-            return client
+            return client, response.json()["member"]["id"]
 
-        store_client = await create_scoped_client("store-scope", self.initial_store_id, None)
+        store_client, store_member_id = await create_scoped_client(
+            "store-scope", self.initial_store_id, None,
+        )
         org_version = self.one(
             "SELECT version FROM tenant_organizations WHERE id = %s", (self.initial_org_id,),
         )["version"]
@@ -472,8 +479,20 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "organizationId": self.initial_org_id,
         }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual((org_grant.status_code, org_grant.json()["code"]), (403, "SCOPE_EXPANSION_DENIED"))
+        store_member = await store_client.get(f"/tenant/members/{store_member_id}")
+        self.assertEqual(store_member.status_code, 200, store_member.text)
+        tenant_scope_expansion = await store_client.put(
+            f"/tenant/members/{store_member_id}/scope", json={
+                "version": store_member.json()["version"], "roleId": self.role_id,
+                "scopeType": "tenant",
+            },
+        )
+        self.assertEqual(
+            (tenant_scope_expansion.status_code, tenant_scope_expansion.json()["code"]),
+            (403, "SCOPE_EXPANSION_DENIED"),
+        )
 
-        department_client = await create_scoped_client(
+        department_client, _ = await create_scoped_client(
             "department-scope", self.initial_store_id, self.initial_department_id,
         )
         self.assertEqual((await department_client.post("/tenant/organizations", json={
@@ -534,7 +553,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         })
         self.assertEqual((protected.status_code, protected.json()["code"]), (409, "LAST_ADMIN_PROTECTED"))
         narrowed = await self.tenant.put(f"/tenant/members/{self.initial_member_id}/scope", json={
-            "version": initial.json()["version"], "roleId": self.role_id,
+            "version": initial.json()["version"], "roleId": self.role_id, "scopeType": "store",
             "organizationId": self.initial_org_id, "storeId": self.initial_store_id,
         })
         self.assertEqual(narrowed.status_code, 409, narrowed.text)
@@ -655,10 +674,27 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         recovered_token = self.invitation_token(invitation_id)
         self.assertNotIn(recovered_token.encode(), outbox["encrypted_token"])
 
-        delivered = retry_invitation_outbox(
-            self.database, self.app.state.settings, invitation_id,
-        )
-        self.assertTrue(delivered)
+        calls = []
+        call_lock = threading.Lock()
+
+        def slow_delivery(*args, **kwargs):
+            with call_lock:
+                calls.append(1)
+            time.sleep(0.2)
+            return datetime.now(UTC).replace(tzinfo=None)
+
+        outbox_service = self.app.state.member_service._outbox
+        with patch.object(outbox_service._delivery, "deliver", side_effect=slow_delivery):
+            delivered_results = await asyncio.gather(
+                asyncio.to_thread(
+                    outbox_service.attempt, self.tenant_id, invitation_id, str(uuid4()), actor_member_id=self.initial_member_id,
+                ),
+                asyncio.to_thread(
+                    outbox_service.attempt, self.tenant_id, invitation_id, str(uuid4()), actor_member_id=self.initial_member_id,
+                ),
+            )
+        self.assertEqual(sum(result is not None for result in delivered_results), 1)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(list(self.delivery_dir.glob("*.json")), [])
         replay_delivered = await self.tenant.post(
             "/tenant/members", json=payload, headers={"Idempotency-Key": key},
@@ -714,6 +750,84 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             f"/platform/tenants/{second_result['tenantId']}/workspace",
         )).status_code, 401)
 
+    async def test_old_005_initial_admin_upgrade_and_tenant_scope_cli(self) -> None:
+        role_id = self.role_id
+        username = self.one(
+            "SELECT username FROM tenant_members WHERE id = %s", (self.initial_member_id,),
+        )["username"]
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_member_grants SET scope_type = 'organization', "
+                "scope_organization_id = %s, scope_store_id = NULL, scope_department_id = NULL "
+                "WHERE tenant_id = %s AND member_id = %s AND role_id = %s AND status = 'active'",
+                (self.initial_org_id, self.tenant_id, self.initial_member_id, role_id),
+            )
+            cursor.execute(
+                "UPDATE tenant_members SET is_initial_admin = FALSE WHERE id = %s",
+                (self.initial_member_id,),
+            )
+            cursor.execute("DELETE FROM schema_migrations WHERE version = '007'")
+
+        migrate(self.database)
+        migration_sql = Path(
+            'app/database/migrations/007_initial_admin_scope_upgrade.sql',
+        ).read_text(encoding='utf-8')
+        for _ in range(2):
+            with self.database.transaction() as connection, connection.cursor() as cursor:
+                for statement in migration_sql.split(';'):
+                    if statement.strip():
+                        cursor.execute(statement)
+
+        initial = self.one(
+            "SELECT is_initial_admin FROM tenant_members WHERE id = %s", (self.initial_member_id,),
+        )
+        self.assertTrue(initial["is_initial_admin"])
+        tenant_grants = self.all(
+            "SELECT scope_type, status FROM tenant_member_grants "
+            "WHERE tenant_id = %s AND member_id = %s AND role_id = %s AND scope_type = 'tenant'",
+            (self.tenant_id, self.initial_member_id, role_id),
+        )
+        self.assertEqual(tenant_grants, [{"scope_type": "tenant", "status": "active"}])
+        historical = self.all(
+            "SELECT scope_type, status FROM tenant_member_grants "
+            "WHERE tenant_id = %s AND member_id = %s AND role_id = %s AND scope_type = 'organization'",
+            (self.tenant_id, self.initial_member_id, role_id),
+        )
+        self.assertEqual(historical, [{"scope_type": "organization", "status": "active"}])
+
+        created = await self.tenant.post("/tenant/organizations", json={
+            "code": "UPGRADED-ORG", "name": "Upgraded Org",
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM tenant_member_grants WHERE tenant_id = %s AND member_id = %s "
+                "AND role_id = %s AND scope_type = 'tenant'",
+                (self.tenant_id, self.initial_member_id, role_id),
+            )
+        first = assign_tenant_admin_scope(self.database, self.tenant_code, username)
+        second = assign_tenant_admin_scope(self.database, self.tenant_code, username)
+        self.assertTrue(first["tenantScopeAdded"])
+        self.assertFalse(second["tenantScopeAdded"])
+
+    async def test_platform_can_explicitly_grant_tenant_scope(self) -> None:
+        assign_platform_role(self.database, self.platform_username, "platform_admin")
+        username = "tenant-scope-" + secrets.token_hex(4)
+        response = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/members",
+            json={
+                "username": username, "displayName": "Tenant Scope Admin", "contact": "12700000000",
+                "roleId": self.role_id, "scopeType": "tenant",
+            },
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        scopes = response.json()["member"]["scopes"]
+        self.assertEqual(scopes[0]["scopeType"], "tenant")
+        self.assertIsNone(scopes[0]["organizationId"])
+        self.assertNotIn("token", response.text.lower())
+
     def test_migration_added_b3_schema(self) -> None:
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
@@ -721,6 +835,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         )}
         self.assertIn("password_hash", columns)
         self.assertIn("version", columns)
+        self.assertIn("is_initial_admin", columns)
         invitation_columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
             "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitations'",
@@ -729,3 +844,12 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.one(
             "SELECT id FROM permission_actions WHERE code = 'tenant.organization.manage'",
         ))
+        self.assertIsNotNone(self.one(
+            "SELECT id FROM permission_actions WHERE code = 'tenant.organization.create'",
+        ))
+        outbox_columns = {row["COLUMN_NAME"] for row in self.all(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox'",
+        )}
+        self.assertIn("encrypted_token", outbox_columns)
+        self.assertIn("lease_until", outbox_columns)
