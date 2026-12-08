@@ -21,6 +21,7 @@ from app.cli import (
 )
 from app.database import Database
 from app.main import create_app
+from app.services.access import AccessError
 
 
 TEST_URL = os.getenv("HUAMEI_TEST_MYSQL_URL")
@@ -673,7 +674,27 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertTrue(outbox["encrypted_token"])
         recovered_token = self.invitation_token(invitation_id)
         self.assertNotIn(recovered_token.encode(), outbox["encrypted_token"])
+        with self.assertRaises(AccessError) as not_due:
+            retry_invitation_outbox(self.database, self.app.state.settings, invitation_id)
+        self.assertEqual(not_due.exception.code, "INVITATION_RETRY_NOT_DUE")
 
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_invitation_outbox SET next_attempt_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND, "
+                "status = 'processing', lease_until = UTC_TIMESTAMP(6) + INTERVAL 5 MINUTE, "
+                "lease_token = UUID() WHERE invitation_id = %s",
+                (invitation_id,),
+            )
+        with self.assertRaises(AccessError) as in_progress:
+            retry_invitation_outbox(self.database, self.app.state.settings, invitation_id)
+        self.assertEqual(in_progress.exception.code, "INVITATION_RETRY_IN_PROGRESS")
+
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_invitation_outbox SET lease_until = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND "
+                "WHERE invitation_id = %s",
+                (invitation_id,),
+            )
         calls = []
         call_lock = threading.Lock()
 
