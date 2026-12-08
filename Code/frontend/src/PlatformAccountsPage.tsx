@@ -5,6 +5,7 @@ import {
   accountApi,
   roleApi,
   type AccountFilters,
+  type AccountBindingDraft,
   type AccountRoleBindingInput,
   type AccountList,
   type PlatformAccount,
@@ -37,7 +38,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     username: '', displayName: '', contact: '', initialPassword: '', passwordConfirmation: '', roleIds: [] as string[],
   })
   const [profile, setProfile] = useState({ displayName: '', contact: '' })
-  const [bindings, setBindings] = useState<AccountRoleBindingInput[]>([])
+  const [bindings, setBindings] = useState<AccountBindingDraft[]>([])
   const [bindingRoleChoices, setBindingRoleChoices] = useState<RoleSummary[]>([])
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -187,7 +188,8 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     setBusy(true)
     clearAction()
     try {
-      const body = { version: selected.version, bindings, reason: submittedReason }
+      const bindingsForApi: AccountRoleBindingInput[] = bindings.map(({ status: _status, ...binding }) => binding)
+      const body = { version: selected.version, bindings: bindingsForApi, reason: submittedReason }
       const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason, idempotency.current.keyFor(body))
       setSelected(updated)
       setReason('')
@@ -205,7 +207,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     return values.includes(id) ? values.filter((value) => value !== id) : [...values, id]
   }
 
-  function updateBinding(index: number, next: Partial<AccountRoleBindingInput>) {
+  function updateBinding(index: number, next: Partial<AccountBindingDraft>) {
     setBindings((current) => current.map((binding, position) => position === index ? { ...binding, ...next } : binding))
   }
 

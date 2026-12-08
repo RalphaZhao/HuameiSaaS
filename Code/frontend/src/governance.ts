@@ -76,6 +76,9 @@ export interface AccountRoleBindingInput {
   organizationId: string | null
   storeId: string | null
   departmentId: string | null
+}
+
+export interface AccountBindingDraft extends AccountRoleBindingInput {
   status: 'active' | 'revoked'
 }
 
