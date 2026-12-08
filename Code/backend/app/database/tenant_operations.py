@@ -308,8 +308,8 @@ class TenantOperationsRepository:
 
     def set_member_status(self, tenant_id: str, member_id: str, status: str, now: datetime) -> None:
         self._write(
-            "UPDATE tenant_members SET status = %s, version = version + 1, updated_at = %s "
-            "WHERE tenant_id = %s AND id = %s",
+            "UPDATE tenant_members SET status = %s, version = version + 1, "
+            "auth_epoch = auth_epoch + 1, updated_at = %s WHERE tenant_id = %s AND id = %s",
             (status, now, tenant_id, member_id),
         )
 

@@ -63,7 +63,7 @@ class AuthService:
                     repo.save_login_limit(username_hash, now, 0)
                     repo.create_session(session_id, account["id"], _digest(token),
                                         user_agent[:255] if user_agent else None,
-                                        now, now + SESSION_LIFETIME)
+                                        now, now + SESSION_LIFETIME, account["auth_epoch"])
                     repo.audit("login", "success", now, account_id=account["id"], session_id=session_id)
                     return _public_account(account), token
                 if count == 0:
@@ -144,6 +144,8 @@ class AuthService:
             or session["last_seen_at"] <= now - IDLE_TIMEOUT
         ):
             return None
+        if session["auth_epoch"] != account["auth_epoch"]:
+            raise AuthError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
         return account, session["id"], now
 
 

@@ -87,6 +87,7 @@ class TenantAuthService:
                     repository.create_session(
                         session_id, member["tenant_id"], member["member_id"], _digest(token),
                         user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                        member["member_auth_epoch"],
                     )
                     actions = repository.resolve_actions(member["tenant_id"], member["member_id"], now)
                     scopes = visible_scope_models(
@@ -203,6 +204,7 @@ class TenantAuthService:
                 repository.create_session(
                     session_id, row["tenant_id"], row["member_id"], _digest(token),
                     user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                    row["member_auth_epoch"],
                 )
                 actions = repository.resolve_actions(row["tenant_id"], row["member_id"], now)
                 scopes = visible_scope_models(
@@ -251,6 +253,8 @@ class TenantAuthService:
             or session["last_seen_at"] <= now - IDLE_TIMEOUT
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        if session["auth_epoch"] != member["auth_epoch"]:
+            raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
         if touch:
             repository.touch_session(session["id"], now)
         actions = frozenset(repository.resolve_actions(owner["tenant_id"], owner["member_id"], now))

@@ -482,6 +482,8 @@ class MemberService:
                 or session["expires_at"] <= now
             ):
                 raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+            if session["auth_epoch"] != member["auth_epoch"]:
+                raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
             repository.touch_session(actor.session_id, now)
 
     def _actor(
