@@ -65,6 +65,10 @@ def export_tenant_invitation_token(
     return TenantControlService(database).export_invitation_token(settings, invitation_id)
 
 
+def assign_tenant_admin_scope(database: Database, tenant_code: str, username: str) -> dict:
+    return TenantControlService(database).assign_tenant_admin_scope(tenant_code, username)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="华美 SaaS 数据库管理")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -77,6 +81,9 @@ def main() -> int:
     assignment.add_argument("--username", required=True)
     assignment.add_argument("--role", required=True)
     assignment.add_argument("--tenant-code")
+    tenant_scope = commands.add_parser("assign-tenant-admin-scope", help="为存量租户管理员补授租户级范围")
+    tenant_scope.add_argument("--tenant-code", required=True)
+    tenant_scope.add_argument("--username", required=True)
     invitation = commands.add_parser("issue-tenant-invitation", help="受控签发租户成员邀请")
     invitation.add_argument("--invitation-id", required=True)
     invitation.add_argument("--note")
@@ -104,6 +111,9 @@ def main() -> int:
             print("平台账号已创建")
         elif args.command == "assign-platform-role":
             result = assign_platform_role(database, args.username, args.role, args.tenant_code)
+            print(json.dumps(result, ensure_ascii=False))
+        elif args.command == "assign-tenant-admin-scope":
+            result = assign_tenant_admin_scope(database, args.tenant_code, args.username)
             print(json.dumps(result, ensure_ascii=False))
         elif args.command == "retry-invitation-outbox":
             delivered = retry_invitation_outbox(database, settings, args.invitation_id)

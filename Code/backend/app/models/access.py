@@ -10,7 +10,7 @@ from app.models.tenants import ApiModel, Code, ContactName, DateValue, DisplayNa
 
 MemberStatus = Literal["invited", "active", "disabled"]
 EntityStatus = Literal["active", "disabled"]
-ScopeType = Literal["organization", "store", "department"]
+ScopeType = Literal["tenant", "organization", "store", "department"]
 Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
 DeliveryProvider = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 UuidValue = Annotated[UUID, BeforeValidator(lambda value: UUID(value) if isinstance(value, str) else value)]
@@ -248,6 +248,7 @@ class MemberView(ApiModel):
     contact: str
     status: MemberStatus
     version: int
+    is_initial_admin: bool = False
     invitation: InvitationView | None
     scopes: list[VisibleScope]
 
@@ -264,10 +265,16 @@ class MemberCreate(RequestModel):
     display_name: ContactName
     contact: ContactName
     role_id: UuidValue
-    organization_id: UuidValue
+    scope_type: ScopeType = "organization"
+    organization_id: UuidValue | None = None
     store_id: UuidValue | None = None
     department_id: UuidValue | None = None
     valid_until: DateValue | None = None
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        _validate_scope(self.scope_type, self.organization_id, self.store_id, self.department_id)
+        return self
 
 
 class MemberUpdate(RequestModel):
@@ -290,16 +297,27 @@ class MemberInvitationRenew(RequestModel):
 class MemberScopeReplace(RequestModel):
     version: Annotated[int, Field(ge=1)]
     role_id: UuidValue
-    organization_id: UuidValue
+    scope_type: ScopeType = "organization"
+    organization_id: UuidValue | None = None
     store_id: UuidValue | None = None
     department_id: UuidValue | None = None
     valid_until: DateValue | None = None
 
     @model_validator(mode="after")
-    def validate_department_scope(self):
-        if self.department_id is not None and self.store_id is None:
-            raise ValueError("部门范围必须同时指定门店")
+    def validate_scope(self):
+        _validate_scope(self.scope_type, self.organization_id, self.store_id, self.department_id)
         return self
+
+
+def _validate_scope(scope_type: str, organization_id: UUID | None, store_id: UUID | None, department_id: UUID | None) -> None:
+    if scope_type == "tenant" and any((organization_id, store_id, department_id)):
+        raise ValueError("租户级范围不能携带机构、门店或部门")
+    if scope_type == "organization" and (organization_id is None or store_id or department_id):
+        raise ValueError("机构范围必须且只能指定机构")
+    if scope_type == "store" and (organization_id is None or store_id is None or department_id):
+        raise ValueError("门店范围必须且只能指定机构和门店")
+    if scope_type == "department" and (organization_id is None or store_id is None or department_id is None):
+        raise ValueError("部门范围必须指定机构、门店和部门")
 
 
 class MemberCreateResult(ApiModel):

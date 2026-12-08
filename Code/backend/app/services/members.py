@@ -36,6 +36,7 @@ from app.services.access import (
     scope_allows_organization_manage,
     scope_allows_store,
     scope_allows_store_manage,
+    scope_allows_tenant_global,
     utc,
 )
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
@@ -131,7 +132,8 @@ class MemberService:
                 if role is None:
                     raise _not_found()
                 self._validate_assignment(
-                    actor, repository, tenant_id, str(data.role_id), str(data.organization_id),
+                    actor, repository, tenant_id, str(data.role_id), data.scope_type,
+                    str(data.organization_id) if data.organization_id else None,
                     str(data.store_id) if data.store_id else None,
                     str(data.department_id) if data.department_id else None,
                 )
@@ -148,10 +150,11 @@ class MemberService:
                     member_id, tenant_id, username, data.display_name.strip(), data.contact.strip(), now,
                 )
                 repository.create_grant(
-                    str(uuid4()), tenant_id, member_id, str(data.role_id), str(data.organization_id),
+                    str(uuid4()), tenant_id, member_id, str(data.role_id),
+                    str(data.organization_id) if data.organization_id else None,
                     str(data.store_id) if data.store_id else None,
                     str(data.department_id) if data.department_id else None,
-                    valid_until, actor.actor_id, now,
+                    valid_until, actor.actor_id, now, scope_type=data.scope_type,
                 )
                 repository.create_invitation(
                     invitation_id, tenant_id, member_id, _digest(token_value),
@@ -405,7 +408,8 @@ class MemberService:
                 if role is None:
                     raise _not_found()
                 self._validate_assignment(
-                    actor, repository, tenant_id, str(data.role_id), str(data.organization_id),
+                    actor, repository, tenant_id, str(data.role_id), data.scope_type,
+                    str(data.organization_id) if data.organization_id else None,
                     str(data.store_id) if data.store_id else None,
                     str(data.department_id) if data.department_id else None,
                 )
@@ -415,14 +419,15 @@ class MemberService:
                 tenant_window = repository.tenant_access_window(tenant_id)
                 valid_until = _grant_until(data.valid_until, tenant_window["valid_until"], now)
                 new_grant = {
-                    "scope_organization_id": str(data.organization_id),
+                    "scope_type": data.scope_type,
+                    "scope_organization_id": str(data.organization_id) if data.organization_id else None,
                     "scope_store_id": str(data.store_id) if data.store_id else None,
                     "scope_department_id": str(data.department_id) if data.department_id else None,
                 }
                 reduced = bool(current_admin_grants) and (
                     not new_admin or not all(
                         _grant_covers(
-                            new_grant, str(grant["scope_organization_id"]),
+                            new_grant, grant["scope_organization_id"],
                             str(grant["scope_store_id"]) if grant["scope_store_id"] else None,
                             str(grant["scope_department_id"]) if grant["scope_department_id"] else None,
                         ) and valid_until >= grant["valid_until"]
@@ -432,10 +437,11 @@ class MemberService:
                 if reduced and repository.count_other_admins(tenant_id, member_id, now) == 0:
                     raise AccessError(409, "LAST_ADMIN_PROTECTED", "不能缩窄或移除最后一位租户管理员")
                 repository.replace_grant(
-                    str(uuid4()), tenant_id, member_id, str(data.role_id), str(data.organization_id),
+                    str(uuid4()), tenant_id, member_id, str(data.role_id),
+                    str(data.organization_id) if data.organization_id else None,
                     str(data.store_id) if data.store_id else None,
                     str(data.department_id) if data.department_id else None,
-                    valid_until, now,
+                    valid_until, now, scope_type=data.scope_type,
                 )
                 repository.bump_member_version(tenant_id, member_id, now)
                 updated = repository.find_member(tenant_id, member_id)
@@ -487,12 +493,19 @@ class MemberService:
 
     def _validate_assignment(
         self, actor: ActorContext, repository: TenantOperationsRepository, tenant_id: str,
-        role_id: str, organization_id: str, store_id: str | None, department_id: str | None,
+        role_id: str, scope_type: str, organization_id: str | None,
+        store_id: str | None, department_id: str | None,
     ) -> None:
         role_actions = repository.role_actions(tenant_id, role_id)
         if role_actions - set(actor.actions):
-            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "不能授予超出本人范围的动作")
-        if not repository.scope_chain_valid(tenant_id, organization_id, store_id, department_id):
+            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "Scope expansion denied")
+        if scope_type == "tenant":
+            if not scope_allows_tenant_global(actor):
+                raise AccessError(403, "SCOPE_EXPANSION_DENIED", "Scope expansion denied")
+            return
+        if organization_id is None or not repository.scope_chain_valid(
+            tenant_id, organization_id, store_id, department_id,
+        ):
             raise _not_found()
         if actor.unrestricted:
             return
@@ -503,12 +516,14 @@ class MemberService:
         else:
             allowed = scope_allows_organization_manage(actor, organization_id)
         if not allowed:
-            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "不能授予超出本人范围的数据")
+            raise AccessError(403, "SCOPE_EXPANSION_DENIED", "Scope expansion denied")
 
     def _member_visible(self, actor: ActorContext, scopes: list[VisibleScope]) -> bool:
         if actor.unrestricted:
             return True
         for scope in scopes:
+            if scope.scope_type == "tenant":
+                return True
             organization_id, store_id, department_id = (
                 str(scope.organization_id),
                 str(scope.store_id) if scope.store_id else None,
@@ -526,6 +541,7 @@ class MemberService:
     def _scope_models(rows: list[dict]) -> list[VisibleScope]:
         return [
             VisibleScope(
+                scope_type=row.get("scope_type", "organization"),
                 organization_id=row["scope_organization_id"], store_id=row["scope_store_id"],
                 department_id=row["scope_department_id"],
             )
@@ -537,7 +553,8 @@ def _member_view(row: dict, scopes: list[VisibleScope]) -> MemberView:
     return MemberView(
         id=row["id"], tenant_id=row["tenant_id"], username=row["username"],
         display_name=row["display_name"], contact=row["contact"], status=row["status"],
-        version=row["version"], invitation=_invitation(row), scopes=scopes,
+        version=row["version"], is_initial_admin=bool(row.get("is_initial_admin", False)),
+        invitation=_invitation(row), scopes=scopes,
     )
 
 
@@ -552,11 +569,11 @@ def _invitation(row: dict) -> InvitationView | None:
 
 
 def _grant_covers(
-    grant: dict, organization_id: str, store_id: str | None, department_id: str | None,
+    grant: dict, organization_id: str | None, store_id: str | None, department_id: str | None,
 ) -> bool:
     if grant.get("scope_type") == "tenant":
         return True
-    if str(grant["scope_organization_id"]) != organization_id:
+    if organization_id is None or str(grant["scope_organization_id"]) != organization_id:
         return False
     grant_store = str(grant["scope_store_id"]) if grant["scope_store_id"] else None
     grant_department = str(grant["scope_department_id"]) if grant["scope_department_id"] else None

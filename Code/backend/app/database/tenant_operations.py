@@ -226,7 +226,8 @@ class TenantOperationsRepository:
             parameters.append(status)
         return self._all(
             "SELECT member.id, member.tenant_id, member.username, member.display_name, member.contact, "
-            "member.status, member.version, invitation.id AS invitation_id, invitation.status AS invitation_status, "
+            "member.status, member.version, member.is_initial_admin, invitation.id AS invitation_id, "
+            "invitation.status AS invitation_status, "
             "invitation.expires_at AS invitation_expires_at, invitation.delivered_at, invitation.delivery_provider "
             "FROM tenant_members AS member LEFT JOIN tenant_invitations AS invitation ON invitation.id = ("
             "SELECT latest.id FROM tenant_invitations AS latest WHERE latest.tenant_id = member.tenant_id "
@@ -238,7 +239,8 @@ class TenantOperationsRepository:
     def find_member(self, tenant_id: str, member_id: str, *, for_update: bool = False) -> dict | None:
         return self._one(
             "SELECT member.id, member.tenant_id, member.username, member.display_name, member.contact, "
-            "member.status, member.version, invitation.id AS invitation_id, invitation.status AS invitation_status, "
+            "member.status, member.version, member.is_initial_admin, invitation.id AS invitation_id, "
+            "invitation.status AS invitation_status, "
             "invitation.expires_at AS invitation_expires_at, invitation.delivered_at, invitation.delivery_provider "
             "FROM tenant_members AS member LEFT JOIN tenant_invitations AS invitation ON invitation.id = ("
             "SELECT latest.id FROM tenant_invitations AS latest WHERE latest.tenant_id = member.tenant_id "
@@ -246,6 +248,36 @@ class TenantOperationsRepository:
             "WHERE member.tenant_id = %s AND member.id = %s" + (" FOR UPDATE" if for_update else ""),
             (tenant_id, member_id),
         )
+
+    def find_member_by_username(
+        self, tenant_id: str, username: str, *, for_update: bool = False,
+    ) -> dict | None:
+        return self._one(
+            "SELECT id, tenant_id, username, display_name, contact, status, version, is_initial_admin "
+            "FROM tenant_members WHERE tenant_id = %s AND username = %s"
+            + (" FOR UPDATE" if for_update else ""),
+            (tenant_id, username),
+        )
+
+    def insert_tenant_scope_grant(
+        self, grant_id: str, tenant_id: str, member_id: str, role_id: str,
+        valid_from: datetime, valid_until: datetime, now: datetime,
+    ) -> bool:
+        if self._one(
+            "SELECT id FROM tenant_member_grants WHERE tenant_id = %s AND member_id = %s "
+            "AND role_id = %s AND scope_type = 'tenant' AND status = 'active' "
+            "AND valid_until > %s LIMIT 1",
+            (tenant_id, member_id, role_id, now),
+        ):
+            return False
+        self._write(
+            "INSERT INTO tenant_member_grants "
+            "(id, tenant_id, member_id, role_id, scope_type, scope_organization_id, scope_store_id, "
+            "scope_department_id, status, valid_from, valid_until, granted_by, created_at) "
+            "VALUES (%s, %s, %s, %s, 'tenant', NULL, NULL, NULL, 'active', %s, %s, NULL, %s)",
+            (grant_id, tenant_id, member_id, role_id, valid_from, valid_until, now),
+        )
+        return True
 
     def member_scopes(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
@@ -290,10 +322,10 @@ class TenantOperationsRepository:
 
     def create_grant(
         self, grant_id: str, tenant_id: str, member_id: str, role_id: str,
-        organization_id: str, store_id: str | None, department_id: str | None,
+        organization_id: str | None, store_id: str | None, department_id: str | None,
         valid_until: datetime, granted_by: str, now: datetime,
+        scope_type: str = "organization",
     ) -> None:
-        scope_type = "department" if department_id else ("store" if store_id else "organization")
         self._write(
             "INSERT INTO tenant_member_grants "
             "(id, tenant_id, member_id, role_id, scope_type, scope_organization_id, scope_store_id, "
@@ -305,15 +337,14 @@ class TenantOperationsRepository:
 
     def replace_grant(
         self, grant_id: str, tenant_id: str, member_id: str, role_id: str,
-        organization_id: str, store_id: str | None, department_id: str | None,
-        valid_until: datetime, now: datetime,
+        organization_id: str | None, store_id: str | None, department_id: str | None,
+        valid_until: datetime, now: datetime, scope_type: str = "organization",
     ) -> None:
         self._write(
             "UPDATE tenant_member_grants SET status = 'revoked' WHERE tenant_id = %s AND member_id = %s "
             "AND status = 'active'",
             (tenant_id, member_id),
         )
-        scope_type = "department" if department_id else ("store" if store_id else "organization")
         self._write(
             "INSERT INTO tenant_member_grants "
             "(id, tenant_id, member_id, role_id, scope_type, scope_organization_id, scope_store_id, "
@@ -372,7 +403,7 @@ class TenantOperationsRepository:
         return self._one(
             "SELECT outbox.id, outbox.tenant_id, outbox.invitation_id, outbox.provider, "
             "outbox.encrypted_token, outbox.status, outbox.attempts, outbox.next_attempt_at, "
-            "outbox.last_error, member.username "
+            "outbox.lease_until, outbox.last_error, member.username "
             "FROM tenant_invitation_outbox AS outbox "
             "JOIN tenant_members AS member ON member.tenant_id = outbox.tenant_id "
             "JOIN tenant_invitations AS invitation ON invitation.tenant_id = outbox.tenant_id "
@@ -382,9 +413,16 @@ class TenantOperationsRepository:
             (invitation_id,),
         )
 
+    def mark_outbox_processing(self, outbox_id: str, lease_until: datetime, now: datetime) -> None:
+        self._write(
+            "UPDATE tenant_invitation_outbox SET status = 'processing', attempts = attempts + 1, "
+            "lease_until = %s, last_error = NULL, updated_at = %s WHERE id = %s",
+            (lease_until, now, outbox_id),
+        )
+
     def mark_outbox_delivered(self, outbox_id: str, now: datetime) -> None:
         self._write(
-            "UPDATE tenant_invitation_outbox SET status = 'delivered', attempts = attempts + 1, "
+            "UPDATE tenant_invitation_outbox SET status = 'delivered', lease_until = NULL, "
             "last_error = NULL, updated_at = %s WHERE id = %s",
             (now, outbox_id),
         )
@@ -393,7 +431,7 @@ class TenantOperationsRepository:
         self, outbox_id: str, error_code: str, next_attempt_at: datetime, now: datetime,
     ) -> None:
         self._write(
-            "UPDATE tenant_invitation_outbox SET status = 'pending', attempts = attempts + 1, "
+            "UPDATE tenant_invitation_outbox SET status = 'pending', lease_until = NULL, "
             "next_attempt_at = %s, last_error = %s, updated_at = %s WHERE id = %s",
             (next_attempt_at, error_code[:255], now, outbox_id),
         )
@@ -475,8 +513,8 @@ class TenantOperationsRepository:
 
     def active_admin_grants(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
-            "SELECT grant_row.scope_type, grant_row.scope_organization_id, grant_row.scope_store_id, "
-            "grant_row.scope_department_id, grant_row.valid_until "
+            "SELECT grant_row.role_id, grant_row.scope_type, grant_row.scope_organization_id, "
+            "grant_row.scope_store_id, grant_row.scope_department_id, grant_row.valid_from, grant_row.valid_until "
             "FROM tenant_member_grants AS grant_row "
             "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
             "WHERE grant_row.tenant_id = %s AND grant_row.member_id = %s "

@@ -128,8 +128,9 @@ class TenantRepository:
     ) -> None:
         self._write(
             "INSERT INTO tenant_members "
-            "(id, tenant_id, username, display_name, contact, status, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'invited', %s, %s)",
+            "(id, tenant_id, username, display_name, contact, status, is_initial_admin, version, "
+            "created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, 'invited', TRUE, 1, %s, %s)",
             (member_id, tenant_id, username, display_name, contact, now, now),
         )
 
