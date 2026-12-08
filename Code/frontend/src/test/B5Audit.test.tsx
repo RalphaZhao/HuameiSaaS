@@ -69,6 +69,8 @@ describe('B5 操作记录', () => {
     expect(url).toContain('/api/platform/audit-events?')
     expect(url).toContain('startAt=2026-01-01T00%3A00%3A00Z')
     expect(url).toContain('endAt=2026-01-02T00%3A00%3A00Z')
+    expect(url).toContain('from=2026-01-01T00%3A00%3A00Z')
+    expect(url).toContain('to=2026-01-02T00%3A00%3A00Z')
     expect(url).toContain('roleVersion=7')
     expect(url).toContain('policyVersion=9')
     expect(url).toContain('outcome=rejected')

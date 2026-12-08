@@ -19,7 +19,7 @@ afterEach(() => {
 describe('B5 身份复核', () => {
   it('创建挑战、验证密码并返回一次性证明', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(response(200, { id: 'challenge-1', expiresAt: '2030-01-01T00:05:00Z', maxAttempts: 5 }))
+      .mockResolvedValueOnce(response(201, { id: 'challenge-1', expiresAt: '2030-01-01T00:05:00Z', maxAttempts: 5 }))
       .mockResolvedValueOnce(response(200, { proof: 'proof-1', expiresAt: '2030-01-01T00:10:00Z' }))
     vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()
@@ -47,7 +47,7 @@ describe('B5 身份复核', () => {
 
   it('错误密码显示明确提示并清空密码，不保留证明', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(response(200, { id: 'challenge-2', expiresAt: '2030-01-01T00:05:00Z', maxAttempts: 5 }))
+      .mockResolvedValueOnce(response(201, { id: 'challenge-2', expiresAt: '2030-01-01T00:05:00Z', maxAttempts: 5 }))
       .mockResolvedValueOnce(response(401, { code: 'REAUTH_INVALID_CREDENTIALS', message: 'bad password' }))
     vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()

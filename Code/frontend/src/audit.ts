@@ -77,8 +77,14 @@ export const auditApi = {
     for (const key of ['action', 'outcome', 'actor', 'target', 'snapshotStatus'] as const) {
       if (filters[key]) params.set(key, filters[key])
     }
-    if (filters.from) params.set('startAt', filters.from)
-    if (filters.to) params.set('endAt', filters.to)
+    if (filters.from) {
+      params.set('startAt', filters.from)
+      params.set('from', filters.from)
+    }
+    if (filters.to) {
+      params.set('endAt', filters.to)
+      params.set('to', filters.to)
+    }
     if (filters.roleVersion) params.set('roleVersion', filters.roleVersion)
     if (filters.policyVersion) params.set('policyVersion', filters.policyVersion)
     return normalizeAuditList(await apiRequest<unknown>(auditBase(audience) + '?' + params.toString(), { signal }))

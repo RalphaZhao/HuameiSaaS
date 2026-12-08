@@ -19,15 +19,24 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('B5 CSV 导出', () => {
   it('会话任务展示过期和撤销状态，过期任务不提供下载', async () => {
-    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(response(201, { ...baseTask, status: 'expired' }))
-      .mockResolvedValueOnce(response(201, { ...baseTask, id: 'export-2', status: 'revoked' }))
+    let created = 0
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+      const url = String(input)
+      if (url === '/api/tenant/exports/audit-events') {
+        created += 1
+        return response(201, { ...baseTask, id: created === 1 ? 'export-1' : 'export-2',
+          status: created === 1 ? 'pending' : 'revoked' })
+      }
+      if (url === '/api/tenant/exports/export-1') return response(200, { ...baseTask, status: 'expired' })
+      throw new Error('未预期请求：' + url)
+    })
     vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()
     render(<CsvExportPanel context={{ audience: 'tenant', kind: 'audit' }} canGenerate onExpired={vi.fn()} />)
 
     await user.click(screen.getByRole('button', { name: '生成 CSV' }))
-    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(await screen.findByText('等待生成')).toBeInTheDocument()
+    expect(await screen.findByText('已过期', {}, { timeout: 3000 })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '生成 CSV' }))
     expect(await screen.findByText('已撤销')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '下载' })).not.toBeInTheDocument()
@@ -56,6 +65,7 @@ describe('B5 CSV 导出', () => {
       expect(fetchMock.mock.calls[0][0]).toBe('/api/tenant/exports/export-1/download')
       expect(fetchMock.mock.calls[0][1]?.method).toBe('POST')
       expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Content-Type')).toBe('application/json')
+      expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Origin')).toBe(window.location.origin)
       expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Reauth-Proof')).toBe('download-proof')
     } finally {
       unsubscribe()
@@ -78,6 +88,7 @@ describe('B5 CSV 导出', () => {
       expect(fetchMock.mock.calls[0][0]).toBe('/api/platform/exports/member-directory')
       expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Idempotency-Key')).toBe('idem-1')
       expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Reauth-Proof')).toBe('generate-proof')
+      expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('Idempotency-Key')).toBe('idem-1')
     } finally {
       unsubscribe()
     }
