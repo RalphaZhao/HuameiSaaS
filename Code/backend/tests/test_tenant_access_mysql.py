@@ -916,7 +916,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
         self.assertEqual(
             [row["version"] for row in versions],
-            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"],
+            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014", "015"],
         )
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "

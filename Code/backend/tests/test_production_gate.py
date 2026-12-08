@@ -21,6 +21,10 @@ class ProductionGateUnitTests(TestCase):
             "export_dir": directory,
             "invitation_delivery_provider": "controlled",
             "invitation_outbox_key": SecretStr("production-outbox-key"),
+            "recovery_enabled": True,
+            "recovery_provider": "manual",
+            "recovery_delivery_dir": directory,
+            "recovery_outbox_key": SecretStr("production-recovery-key"),
         }
         values.update(overrides)
         return Settings(**values)
@@ -64,7 +68,18 @@ class ProductionGateUnitTests(TestCase):
         with TemporaryDirectory() as directory:
             missing = Path(directory) / "missing"
             settings = self.settings(str(missing))
-            self.assertTrue(any("存在且为目录" in finding for finding in production_findings(settings)))
+            self.assertTrue(any("导出目录必须存在且为目录" in finding for finding in production_findings(settings)))
+
+    def test_manual_recovery_requires_private_writable_directory_and_key(self) -> None:
+        with TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing-recovery"
+            settings = self.settings(
+                directory, recovery_delivery_dir=str(missing),
+                recovery_outbox_key=None,
+            )
+            findings = production_findings(settings)
+            self.assertTrue(any("找回投递目录必须存在且为目录" in item for item in findings))
+            self.assertTrue(any("找回投递必须配置 outbox 密钥" in item for item in findings))
 
     def test_strict_preflight_and_startup_fail_fast(self) -> None:
         with TemporaryDirectory() as directory:

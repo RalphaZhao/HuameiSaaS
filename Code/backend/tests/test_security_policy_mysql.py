@@ -1,7 +1,9 @@
-﻿from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from app.cli import assign_platform_role, create_platform_account
+from app.routes.auth import COOKIE as PLATFORM_COOKIE
+from app.routes.tenant_auth import COOKIE as TENANT_COOKIE
 from tests.governance_support import GovernanceMySQLBase
 
 
@@ -24,8 +26,14 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         tenant_response = await self.tenant.get("/tenant/security/policy")
         self.assertEqual(platform_response.status_code, 200, platform_response.text)
         self.assertEqual(tenant_response.status_code, 200, tenant_response.text)
-        platform = platform_response.json()
-        tenant = tenant_response.json()
+        platform = platform_response.json()["policy"]
+        tenant = tenant_response.json()["policy"]
+        self.assertEqual(platform_response.json()["permissions"], {
+            "canRead": True, "canEdit": True,
+        })
+        self.assertEqual(tenant_response.json()["permissions"], {
+            "canRead": True, "canEdit": True,
+        })
         self.assertEqual(platform["scopeKind"], "platform")
         self.assertEqual(tenant["tenantId"], self.tenant_id)
         self.assertGreaterEqual(platform["version"], 1)
@@ -44,9 +52,18 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
             "reauthMaxAttempts": 4, "recoveryEnabled": True,
         })
         self.assertEqual(updated.status_code, 200, updated.text)
-        self.assertEqual(updated.json()["version"], platform["version"] + 1)
+        self.assertEqual(updated.json()["policy"]["version"], platform["version"] + 1)
+        platform_relogin = await self.client()
+        platform_login = await platform_relogin.post("/auth/platform/login", json={
+            "username": self.platform_username, "password": self.password,
+        })
+        self.assertEqual(platform_login.status_code, 200, platform_login.text)
+        self.assertIn("Max-Age=14400", platform_login.headers["set-cookie"])
+        platform_capabilities = await self.platform.get("/auth/recovery/capabilities")
+        self.assertEqual(platform_capabilities.status_code, 200, platform_capabilities.text)
+        self.assertEqual(platform_capabilities.json()["tokenTtlSeconds"], 600)
         stale = await self.platform.put(
-            "/platform/security/policy", json=policy_input(updated.json(), platform["version"]),
+            "/platform/security/policy", json=policy_input(updated.json()["policy"], platform["version"]),
         )
         self.assertEqual((stale.status_code, stale.json()["code"]), (409, "VERSION_CONFLICT"))
 
@@ -59,21 +76,35 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         }, json=policy_input(
             tenant, tenant["version"], idleTimeoutMinutes=15, absoluteTimeoutMinutes=120,
             abnormalThreshold=3, abnormalWindowMinutes=5, lockoutMinutes=5,
+            recoveryTtlSeconds=600,
         ))
         self.assertEqual(tenant_updated.status_code, 200, tenant_updated.text)
-        self.assertEqual(tenant_updated.json()["version"], tenant["version"] + 1)
-        self.assertEqual((await self.platform.get("/platform/security/policy")).json()["version"], updated.json()["version"])
+        self.assertEqual(tenant_updated.json()["policy"]["version"], tenant["version"] + 1)
+        tenant_relogin = await self.client()
+        tenant_login = await tenant_relogin.post("/tenant/auth/login", json={
+            "tenantCode": self.tenant_code, "username": self.tenant_username,
+            "password": self.password,
+        })
+        self.assertEqual(tenant_login.status_code, 200, tenant_login.text)
+        self.assertIn("Max-Age=7200", tenant_login.headers["set-cookie"])
+        tenant_capabilities = await self.platform.get(
+            "/auth/recovery/capabilities", params={"tenantCode": self.tenant_code},
+        )
+        self.assertEqual(tenant_capabilities.status_code, 200, tenant_capabilities.text)
+        self.assertEqual(tenant_capabilities.json()["tokenTtlSeconds"], 600)
+        self.assertEqual((await self.platform.get("/platform/security/policy")).json()["policy"]["version"],
+                          updated.json()["policy"]["version"])
 
         _, other_tenant, _, _ = await self.create_tenant("policy-other")
         other_policy = await self.platform.get(
             f"/platform/tenants/{other_tenant}/security/policy",
         )
         self.assertEqual(other_policy.status_code, 200, other_policy.text)
-        self.assertEqual(other_policy.json()["version"], 1)
-        self.assertEqual(other_policy.json()["idleTimeoutMinutes"], 30)
+        self.assertEqual(other_policy.json()["policy"]["version"], 1)
+        self.assertEqual(other_policy.json()["policy"]["idleTimeoutMinutes"], 30)
 
     async def test_policy_timeout_and_login_limit_take_effect_immediately(self) -> None:
-        policy = (await self.platform.get("/platform/security/policy")).json()
+        policy = (await self.platform.get("/platform/security/policy")).json()["policy"]
         proof = await self.reauth_proof(
             self.platform, "platform", "platform.security.policy.manage",
             "security_policy", policy["id"], policy["version"],
@@ -107,13 +138,23 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual(statuses[3], (429, "LOGIN_RATE_LIMITED"))
 
     async def test_reauth_proof_once_missing_and_policy_version_stale(self) -> None:
-        policy = (await self.platform.get("/platform/security/policy")).json()
+        policy = (await self.platform.get("/platform/security/policy")).json()["policy"]
         missing_payload = policy_input(policy, policy["version"], idleTimeoutMinutes=25, absoluteTimeoutMinutes=60)
         missing = await self.platform.put("/platform/security/policy", json=missing_payload)
         self.assertEqual(
             (missing.status_code, missing.json()["code"]), (428, "REAUTH_REQUIRED"),
             f"{missing.text} payload={missing_payload}",
         )
+        reauth = missing.json()["details"]["reauth"]
+        self.assertEqual(reauth, {
+            "actionCode": "platform.security.policy.manage",
+            "resourceType": "security_policy",
+            "resourceId": policy["id"],
+            "resourceVersion": policy["version"],
+            "surface": "platform",
+            "method": "PUT",
+            "path": "/platform/security/policy",
+        })
         proof = await self.reauth_proof(
             self.platform, "platform", "platform.security.policy.manage",
             "security_policy", policy["id"], policy["version"],
@@ -124,7 +165,10 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual(first.status_code, 200, first.text)
         replay = await self.platform.put("/platform/security/policy", headers={
             "X-Reauth-Proof": proof,
-        }, json=policy_input(first.json(), first.json()["version"], idleTimeoutMinutes=20, absoluteTimeoutMinutes=60))
+        }, json=policy_input(
+            first.json()["policy"], first.json()["policy"]["version"],
+            idleTimeoutMinutes=20, absoluteTimeoutMinutes=60,
+        ))
         self.assertEqual((replay.status_code, replay.json()["code"]), (409, "REAUTH_PROOF_USED"))
         proof_row = self.one(
             "SELECT proof_hash, status FROM reauth_challenges WHERE proof_hash = UNHEX(SHA2(%s, 256))",
@@ -160,25 +204,34 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual(unknown.status_code, 202)
         self.assertEqual(known.json(), unknown.json())
         files = list(Path(temp.name).glob("recovery-*.txt"))
-        self.assertEqual(len(files), 1)
-        token = files[0].read_text(encoding="utf-8")
+        self.assertEqual(len(files), 2)
+        first_request_id = self.one(
+            "SELECT id FROM password_recovery_requests WHERE account_id = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (self.platform_account_id,),
+        )["id"]
+        token = (Path(temp.name) / f"recovery-{first_request_id}.txt").read_text(encoding="utf-8")
         row = self.one(
-            "SELECT token_hash FROM password_recovery_requests WHERE token_hash = UNHEX(SHA2(%s, 256))",
+            "SELECT token_hash, delivery_status FROM password_recovery_requests "
+            "WHERE token_hash = UNHEX(SHA2(%s, 256))",
             (token,),
         )
         self.assertEqual(len(row["token_hash"]), 32)
+        self.assertEqual(row["delivery_status"], "delivered")
         self.assertNotEqual(row["token_hash"], token.encode())
 
         second = await self.platform.post("/auth/recovery/requests", json={
             "scope": "platform", "username": self.platform_username,
         })
         self.assertEqual(second.status_code, 202)
-        first_request_id = files[0].stem.removeprefix("recovery-")
-        second_files = [
-            item for item in Path(temp.name).glob("recovery-*.txt")
-            if item.stem.removeprefix("recovery-") != first_request_id
-        ]
-        other_token = second_files[0].read_text(encoding="utf-8")
+        second_request_id = self.one(
+            "SELECT id FROM password_recovery_requests WHERE account_id = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (self.platform_account_id,),
+        )["id"]
+        other_token = (
+            Path(temp.name) / f"recovery-{second_request_id}.txt"
+        ).read_text(encoding="utf-8")
         completed = await self.platform.post("/auth/recovery/complete", json={
             "token": token, "newPassword": "Recovered!Pass123",
         })
@@ -196,6 +249,52 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual((await relogin.post("/auth/platform/login", json={
             "username": self.platform_username, "password": "Recovered!Pass123",
         })).status_code, 200)
+
+    async def test_recovery_delivery_failure_is_retryable_and_never_changes_202(self) -> None:
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        blocker = Path(temp.name) / "blocked"
+        blocker.write_text("not-a-directory", encoding="utf-8")
+        service = self.app.state.recovery_service
+        service._settings.recovery_delivery_dir = str(blocker / "child")
+        known = await self.platform.post("/auth/recovery/requests", json={
+            "scope": "platform", "username": self.platform_username,
+        })
+        unknown = await self.platform.post("/auth/recovery/requests", json={
+            "scope": "platform", "username": "unknown-" + uuid4().hex,
+        })
+        self.assertEqual((known.status_code, unknown.status_code), (202, 202))
+        self.assertEqual(known.json(), unknown.json())
+        outbox = self.all(
+            "SELECT outbox.recovery_request_id, outbox.status, outbox.attempts, "
+            "recovery.delivery_status FROM recovery_outbox AS outbox "
+            "JOIN password_recovery_requests AS recovery "
+            "ON recovery.id = outbox.recovery_request_id "
+            "ORDER BY outbox.created_at DESC, outbox.id DESC LIMIT 2",
+        )
+        self.assertEqual(len(outbox), 2)
+        self.assertTrue(all(row["status"] == "failed" for row in outbox))
+        self.assertTrue(all(row["delivery_status"] == "failed" for row in outbox))
+        self.assertTrue(all(row["attempts"] >= 1 for row in outbox))
+        audit = self.one(
+            "SELECT COUNT(*) AS total FROM audit_events "
+            "WHERE action = 'auth.recovery.deliver' AND outcome = 'failed' "
+            "AND reason = 'RECOVERY_DELIVERY_FAILED'",
+        )
+        self.assertGreaterEqual(audit["total"], 2)
+
+        service._settings.recovery_delivery_dir = temp.name
+        for row in outbox:
+            self.assertTrue(service.retry_outbox(row["recovery_request_id"], str(uuid4())))
+        self.assertEqual(
+            {row["status"] for row in self.all(
+                "SELECT status FROM recovery_outbox ORDER BY created_at DESC, id DESC LIMIT 2",
+            )},
+            {"delivered"},
+        )
+        self.assertEqual(len(list(Path(temp.name).glob("recovery-*.txt"))), 2)
 
     async def test_reauth_attempt_persistence_expiry_and_failure_audit(self) -> None:
         challenge = await self.platform.post("/auth/reauth/challenges", json={
@@ -254,8 +353,41 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
             "denied", "REAUTH_CHALLENGE_EXPIRED",
         ))
 
+    async def test_tenant_reauth_surface_uses_tenant_cookie_and_retries(self) -> None:
+        combined = await self.client()
+        combined.cookies.set(PLATFORM_COOKIE, self.platform.cookies.get(PLATFORM_COOKIE))
+        combined.cookies.set(TENANT_COOKIE, self.tenant.cookies.get(TENANT_COOKIE))
+        policy = (await combined.get("/tenant/security/policy")).json()["policy"]
+        payload = policy_input(
+            policy, policy["version"], idleTimeoutMinutes=20, absoluteTimeoutMinutes=90,
+        )
+        missing = await combined.put("/tenant/security/policy", json=payload)
+        self.assertEqual((missing.status_code, missing.json()["code"]), (428, "REAUTH_REQUIRED"))
+        reauth = missing.json()["details"]["reauth"]
+        self.assertEqual(reauth["surface"], "tenant")
+        self.assertEqual(reauth["actionCode"], "tenant.security.policy.manage")
+        self.assertEqual(reauth["path"], "/tenant/security/policy")
+        challenge = await combined.post("/auth/reauth/challenges", json={
+            "surface": "tenant", "action": reauth["actionCode"],
+            "resourceType": reauth["resourceType"], "resourceId": reauth["resourceId"],
+            "resourceVersion": reauth["resourceVersion"],
+        })
+        self.assertEqual(challenge.status_code, 201, challenge.text)
+        challenge_id = challenge.json()["id"]
+        verified = await combined.post(
+            f"/auth/reauth/challenges/{challenge_id}/verify",
+            json={"challengeId": challenge_id, "password": self.password},
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        retried = await combined.put(
+            "/tenant/security/policy", json=payload,
+            headers={"X-Reauth-Proof": verified.json()["proof"]},
+        )
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["policy"]["version"], policy["version"] + 1)
+
     async def test_reauth_proof_policy_stale_and_expiry(self) -> None:
-        policy = (await self.platform.get("/platform/security/policy")).json()
+        policy = (await self.platform.get("/platform/security/policy")).json()["policy"]
         pending = await self.platform.post("/auth/reauth/challenges", json={
             "surface": "platform", "action": "platform.security.policy.manage",
             "resourceType": "security_policy", "resourceId": policy["id"],
@@ -275,7 +407,7 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         )
         self.assertEqual((stale.status_code, stale.json()["code"]), (409, "REAUTH_PROOF_STALE"))
 
-        current = updated.json()
+        current = updated.json()["policy"]
         expiring = await self.platform.post("/auth/reauth/challenges", json={
             "surface": "platform", "action": "platform.security.policy.manage",
             "resourceType": "security_policy", "resourceId": current["id"],
@@ -319,8 +451,15 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual((known.status_code, unknown.status_code), (202, 202))
         self.assertEqual(known.json(), unknown.json())
         files = list(Path(temp.name).glob("recovery-*.txt"))
-        self.assertEqual(len(files), 1)
-        first_token = files[0].read_text(encoding="utf-8")
+        self.assertEqual(len(files), 2)
+        first_request_id = self.one(
+            "SELECT id FROM password_recovery_requests WHERE member_id = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (self.tenant_member_id,),
+        )["id"]
+        first_token = (
+            Path(temp.name) / f"recovery-{first_request_id}.txt"
+        ).read_text(encoding="utf-8")
         with self.database.transaction() as connection, connection.cursor() as cursor:
             cursor.execute(
                 "UPDATE password_recovery_requests SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND "
@@ -345,11 +484,14 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         await self.platform.post("/auth/recovery/requests", json={
             "scope": "tenant", "tenantCode": self.tenant_code, "username": self.tenant_username,
         })
-        newer = [
-            item for item in Path(temp.name).glob("recovery-*.txt") if item != files[0]
-        ]
-        self.assertEqual(len(newer), 1)
-        token = newer[0].read_text(encoding="utf-8")
+        second_request_id = self.one(
+            "SELECT id FROM password_recovery_requests WHERE member_id = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (self.tenant_member_id,),
+        )["id"]
+        token = (
+            Path(temp.name) / f"recovery-{second_request_id}.txt"
+        ).read_text(encoding="utf-8")
         completed = await self.platform.post("/auth/recovery/complete", json={
             "token": token, "newPassword": "TenantRecovered!123",
         })
@@ -438,4 +580,3 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         self.assertEqual(member_revoked.status_code, 200, member_revoked.text)
         self.assertGreaterEqual(member_revoked.json()["revokedCount"], 1)
         self.assertEqual((await member_client.get("/tenant/auth/me")).status_code, 401)
-

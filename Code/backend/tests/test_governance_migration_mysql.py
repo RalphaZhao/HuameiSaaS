@@ -19,7 +19,7 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "app" / "database" / "migrati
 
 @skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
 class GovernanceMigrationMySQLTests(TestCase):
-    def test_old_008_upgrades_to_014_and_reruns(self) -> None:
+    def test_old_008_upgrades_to_015_and_reruns(self) -> None:
         base_database = Database(TEST_URL)
         database_name = "huamei_b4_upgrade_" + secrets.token_hex(6)
         parsed = urlsplit(TEST_URL)
@@ -57,7 +57,7 @@ class GovernanceMigrationMySQLTests(TestCase):
             with temporary.transaction() as connection, connection.cursor() as cursor:
                 cursor.execute("SELECT version, checksum FROM schema_migrations ORDER BY version")
                 first = list(cursor.fetchall())
-                self.assertEqual([row["version"] for row in first], [f"{i:03d}" for i in range(1, 15)])
+                self.assertEqual([row["version"] for row in first], [f"{i:03d}" for i in range(1, 16)])
                 cursor.execute(
                     "SELECT contact, version, auth_epoch FROM platform_accounts WHERE id = %s",
                     (account_id,),
@@ -94,7 +94,7 @@ class GovernanceMigrationMySQLTests(TestCase):
                 connection.commit()
 
 
-    def test_old_010_upgrades_to_014_and_repairs_tenant_admin_action(self) -> None:
+    def test_old_010_upgrades_to_015_and_repairs_tenant_admin_action(self) -> None:
         base_database = Database(TEST_URL)
         database_name = "huamei_b4_010_" + secrets.token_hex(6)
         parsed = urlsplit(TEST_URL)
@@ -166,7 +166,7 @@ class GovernanceMigrationMySQLTests(TestCase):
                 )
                 self.assertEqual(cursor.fetchone()["total"], 2)
                 cursor.execute("SELECT version FROM schema_migrations ORDER BY version")
-                self.assertEqual([row["version"] for row in cursor.fetchall()], [f"{i:03d}" for i in range(1, 15)])
+                self.assertEqual([row["version"] for row in cursor.fetchall()], [f"{i:03d}" for i in range(1, 16)])
                 cursor.execute(
                     "SELECT COUNT(*) AS total FROM information_schema.STATISTICS WHERE "
                     "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'platform_account_role_bindings' "

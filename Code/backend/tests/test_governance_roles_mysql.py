@@ -1,4 +1,5 @@
 import asyncio
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -44,7 +45,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
         self.assertEqual((reused.status_code, reused.json()["code"]), (409, "PREVIEW_TOKEN_USED"))
 
         update_body = {**body, "description": "版本二", "version": 1,
-                       "actionCodes": ["access.action.read", "access.role.read", "access.effective.check"]}
+                       "actionCodes": ["access.action.read", "access.effective.check", "access.role.read"]}
         stale_preview = await self.platform.post(f'/platform/roles/{role["id"]}/preview', json=update_body)
         self.assertEqual(stale_preview.status_code, 200, stale_preview.text)
         fresh_preview = await self.platform.post(f'/platform/roles/{role["id"]}/preview', json=update_body)
@@ -91,6 +92,25 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
         self.assertEqual(
             self.one("SELECT COUNT(*) AS total FROM audit_events WHERE action = 'access.role.update' "
                      "AND target_id = %s AND outcome = 'success'", (role["id"],))["total"], 2,
+        )
+        role_audit = self.one(
+            "SELECT role_versions, authorization_snapshot FROM audit_events "
+            "WHERE action = 'access.role.update' AND target_id = %s "
+            "ORDER BY id DESC LIMIT 1",
+            (role["id"],),
+        )
+        role_versions = role_audit["role_versions"]
+        if isinstance(role_versions, str):
+            role_versions = json.loads(role_versions)
+        authorization = role_audit["authorization_snapshot"]
+        if isinstance(authorization, str):
+            authorization = json.loads(authorization)
+        self.assertIn(3, role_versions)
+        self.assertEqual(authorization["roleVersion"], 3)
+        self.assertEqual(authorization["roleId"], role["id"])
+        self.assertEqual(
+            authorization["actionCodes"],
+            ["access.action.read", "access.effective.check", "access.role.read"],
         )
 
     async def test_multi_timed_grants_idempotency_replace_revoke_and_effective(self) -> None:
@@ -223,6 +243,23 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "AND action IN ('tenant.member.grant.append', 'tenant.member.grant.replace', "
             "'tenant.member.grant.revoke') AND outcome = 'success'", (self.tenant_id,),
         )["total"], 3)
+        grant_audits = self.all(
+            "SELECT role_versions, authorization_snapshot FROM audit_events "
+            "WHERE tenant_id = %s AND action IN ('tenant.member.grant.append', "
+            "'tenant.member.grant.replace', 'tenant.member.grant.revoke') "
+            "AND outcome = 'success' ORDER BY id DESC LIMIT 3",
+            (self.tenant_id,),
+        )
+        for audit_row in grant_audits:
+            role_versions = audit_row["role_versions"]
+            if isinstance(role_versions, str):
+                role_versions = json.loads(role_versions)
+            authorization = audit_row["authorization_snapshot"]
+            if isinstance(authorization, str):
+                authorization = json.loads(authorization)
+            self.assertTrue(role_versions)
+            self.assertTrue(authorization["grants"])
+            self.assertTrue(all("startsAt" in item and "endsAt" in item for item in authorization["grants"]))
 
     async def test_last_admin_concurrent_scope_chain_and_cross_tenant(self) -> None:
         url = f"/platform/tenants/{self.tenant_id}/members/{self.tenant_member_id}/grants"

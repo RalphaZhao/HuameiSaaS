@@ -33,7 +33,8 @@ EXPECTED_TABLES = {
     "tenant_member_grants", "tenant_invitations", "platform_idempotency_records",
     "audit_events", "schema_migrations", "tenant_sessions", "tenant_login_limits",
     "tenant_idempotency_keys", "tenant_invitation_outbox", "role_versions",
-    "role_version_actions", "access_role_revision_previews",
+    "role_version_actions", "access_role_revision_previews", "security_policies",
+    "reauth_challenges", "password_recovery_requests", "export_jobs", "recovery_outbox",
 }
 
 PLATFORM_MEMBER_READ = "platform.tenant.member.read"
@@ -218,7 +219,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014", "015"}, {row["version"] for row in versions})
         stored_checksums = {
             row["version"]: row["checksum"]
             for row in self.all("SELECT version, checksum FROM schema_migrations")
@@ -247,7 +248,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         with self.database.transaction() as connection, connection.cursor() as cursor:
             _validate_original_tables(cursor, require_all=True, allow_additive=True)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014", "015"])
 
     async def test_004_cleanup_is_idempotent(self) -> None:
         client = await self.client()

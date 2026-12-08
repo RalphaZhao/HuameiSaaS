@@ -24,7 +24,7 @@ def policy_input(policy: dict, version: int, **overrides) -> dict:
 
 class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
     async def test_audit_filters_scope_detail_and_missing_snapshot(self) -> None:
-        tenant_policy = (await self.tenant.get("/tenant/security/policy")).json()
+        tenant_policy = (await self.tenant.get("/tenant/security/policy")).json()["policy"]
         proof = await self.reauth_proof(
             self.tenant, "tenant", "tenant.security.policy.manage",
             "security_policy", tenant_policy["id"], tenant_policy["version"],
@@ -52,6 +52,12 @@ class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
         self.assertEqual(tenant_list.status_code, 200, tenant_list.text)
         self.assertTrue(all(item["tenantId"] == self.tenant_id for item in tenant_list.json()["items"]))
         self.assertFalse(any(item["action"] == "test.platform.event" for item in tenant_list.json()["items"]))
+        self.assertEqual(tenant_list.json()["permissions"], {
+            "canRead": True, "canExport": True,
+        })
+        self.assertEqual(platform_list.json()["permissions"], {
+            "canRead": True, "canExport": True,
+        })
         filtered = await self.tenant.get(
             "/tenant/audit-events?action=tenant.security.policy.manage&pageSize=20",
         )
@@ -63,7 +69,7 @@ class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
         self.assertEqual(body["snapshotStatus"], "complete")
         self.assertIn("beforeValues", body["fullSnapshot"])
         self.assertIn("afterValues", body["fullSnapshot"])
-        self.assertEqual(body["policyVersion"], updated.json()["version"])
+        self.assertEqual(body["policyVersion"], updated.json()["policy"]["version"])
         with self.database.transaction() as connection, connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO audit_events "
@@ -80,6 +86,23 @@ class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
                     }), 9,
                 ),
             )
+            cursor.execute(
+                "INSERT INTO audit_events "
+                "(request_id, actor_type, tenant_id, action, target_type, target_id, outcome, "
+                "snapshot_status, happened_at) VALUES "
+                "(%s, 'system', %s, 'test.rejected.event', 'member', 'member-2', "
+                "'rejected', 'missing', UTC_TIMESTAMP(6))",
+                (str(uuid4()), self.tenant_id),
+            )
+        now = datetime.now(UTC)
+        rejected = await self.tenant.get("/tenant/audit-events", params={
+            "action": "test.rejected.event", "outcome": "rejected",
+            "from": (now - timedelta(days=1)).isoformat(),
+            "to": (now + timedelta(days=1)).isoformat(),
+        })
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["total"], 1)
+        self.assertEqual(rejected.json()["items"][0]["outcome"], "rejected")
         filtered_snapshot = await self.tenant.get(
             "/tenant/audit-events?roleVersion=77&policyVersion=9&snapshotStatus=complete",
         )
@@ -114,11 +137,25 @@ class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
                 "UPDATE tenant_members SET display_name = %s WHERE tenant_id = %s AND id = %s",
                 ("=SUM(1,1)", self.tenant_id, self.tenant_member_id),
             )
+        key = str(uuid4())
+        missing = await self.platform.post(
+            "/platform/exports/member-directory", json={},
+            headers={"Idempotency-Key": key},
+        )
+        self.assertEqual((missing.status_code, missing.json()["code"]), (428, "REAUTH_REQUIRED"))
+        self.assertEqual(missing.json()["details"]["reauth"], {
+            "actionCode": "platform.export.generate",
+            "resourceType": "export_member_directory",
+            "resourceId": "platform",
+            "resourceVersion": None,
+            "surface": "platform",
+            "method": "POST",
+            "path": "/platform/exports/member-directory",
+        })
         proof = await self.reauth_proof(
             self.platform, "platform", "platform.export.generate",
             "export_member_directory", "platform",
         )
-        key = str(uuid4())
         created = await self.platform.post(
             "/platform/exports/member-directory", json={},
             headers={"X-Reauth-Proof": proof, "Idempotency-Key": key},
@@ -133,6 +170,9 @@ class SecurityAuditExportMySQLTests(GovernanceMySQLBase):
         self.assertEqual(replay.status_code, 201, replay.text)
         self.assertEqual(replay.json()["id"], job["id"])
         self.assertEqual(replay.json()["status"], "ready")
+        listed = await self.platform.get("/platform/exports?page=1&pageSize=100")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertTrue(any(item["id"] == job["id"] for item in listed.json()["items"]))
         conflict_proof = await self.reauth_proof(
             self.platform, "platform", "platform.export.generate",
             "export_audit_events", "platform",
