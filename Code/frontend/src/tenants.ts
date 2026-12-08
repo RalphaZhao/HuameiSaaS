@@ -56,14 +56,15 @@ export interface DepartmentItem extends OrganizationItem {
   storeId: string | null
 }
 
-export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked'
+export type InvitationStatus = 'pending_delivery' | 'pending' | 'accepted' | 'expired' | 'revoked'
+export type MemberStatus = 'invited' | 'active' | 'disabled'
 
 export interface TenantMember {
   id: string
   username: string
   displayName: string
   contact: string
-  status: string
+  status: MemberStatus
   invitation: { id: string; status: InvitationStatus; expiresAt: string | null } | null
 }
 

@@ -74,4 +74,32 @@ describe('TenantDetail', () => {
     await waitFor(() => expect(screen.getByLabelText('服务主体')).toHaveValue('新服务主体'))
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
+
+  it('保存成功后同步详情并保留成功提示', async () => {
+    const updated = detail(4, '已保存主体')
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, detail(3, '旧服务主体')))
+      .mockResolvedValueOnce(response(200, { tenant: updated.tenant }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+
+    render(
+      <TenantDetail
+        tenantId="tenant-1"
+        tab="service"
+        onTabChange={vi.fn()}
+        onBack={vi.fn()}
+        onExpired={vi.fn()}
+      />,
+    )
+
+    const legalName = await screen.findByLabelText('服务主体')
+    await user.clear(legalName)
+    await user.type(legalName, '已保存主体')
+    await user.click(screen.getByRole('button', { name: '保存资料' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('服务资料已更新。')
+    expect(screen.getByLabelText('服务主体')).toHaveValue('已保存主体')
+    expect(screen.getByText('资料版本 4')).toBeInTheDocument()
+  })
 })

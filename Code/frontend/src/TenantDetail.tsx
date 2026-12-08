@@ -8,6 +8,8 @@ import {
   tenantStatuses,
   transitions,
   type DepartmentItem,
+  type InvitationStatus,
+  type MemberStatus,
   type OrganizationItem,
   type ServiceFields,
   type StoreItem,
@@ -110,7 +112,7 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
 
       <div role="tabpanel" id={`tenant-panel-${tab}`} aria-labelledby={`tenant-tab-${tab}`}>
         {tab === 'service' && (
-          <ServicePanel key={detail.tenant.version} tenant={detail.tenant} permissions={detail.permissions}
+          <ServicePanel tenant={detail.tenant} permissions={detail.permissions}
             onUpdated={replaceTenant} onRefresh={() => setRevision((value) => value + 1)} onExpired={onExpired} />
         )}
         {tab === 'organization' && (
@@ -313,7 +315,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {organizations.length === 0 ? <p className="empty-inline">暂无机构。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>机构编码</th><th>机构名称</th><th>状态</th><th>版本</th></tr></thead>
-            <tbody>{organizations.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{entityStatusLabels[item.status] ?? item.status}</td><td>{item.version}</td></tr>)}</tbody>
+            <tbody>{organizations.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{entityStatusLabel(item.status)}</td><td>{item.version}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -322,7 +324,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {stores.length === 0 ? <p className="empty-inline">暂无门店。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>门店</th><th>所属机构</th><th>地址</th><th>资料确认人</th><th>状态</th></tr></thead>
-            <tbody>{stores.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{item.address}</td><td>{item.confirmedBy}</td><td>{entityStatusLabels[item.status] ?? item.status}</td></tr>)}</tbody>
+            <tbody>{stores.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{item.address}</td><td>{item.confirmedBy}</td><td>{entityStatusLabel(item.status)}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -331,7 +333,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {departments.length === 0 ? <p className="empty-inline">暂无部门。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>部门</th><th>所属机构</th><th>归属范围</th><th>状态</th></tr></thead>
-            <tbody>{departments.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{storeName(item.storeId)}</td><td>{entityStatusLabels[item.status] ?? item.status}</td></tr>)}</tbody>
+            <tbody>{departments.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{storeName(item.storeId)}</td><td>{entityStatusLabel(item.status)}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -344,16 +346,29 @@ const entityStatusLabels: Record<string, string> = {
   active: '正常',
   disabled: '停用',
 }
-const invitationLabels: Record<string, string> = {
+const invitationLabels: Record<InvitationStatus, string> = {
+  pending_delivery: '待投递',
   pending: '待接受',
   accepted: '已接受',
   expired: '已过期',
   revoked: '已撤销',
 }
-const memberStatusLabels: Record<string, string> = {
-  pending: '待激活',
+const memberStatusLabels: Record<MemberStatus, string> = {
+  invited: '待激活',
   active: '正常',
   disabled: '停用',
+}
+
+function entityStatusLabel(status: string): string {
+  return entityStatusLabels[status] ?? '状态待确认'
+}
+
+function memberStatusLabel(status: MemberStatus): string {
+  return memberStatusLabels[status] ?? '成员状态待确认'
+}
+
+function invitationStatusLabel(status: InvitationStatus): string {
+  return invitationLabels[status] ?? '邀请状态待确认'
 }
 
 function MembersPanel({ members }: { members: TenantMember[] }) {
@@ -367,8 +382,8 @@ function MembersPanel({ members }: { members: TenantMember[] }) {
           <tr key={member.id}>
             <td><strong>{member.displayName}</strong><div className="cell-subtitle">{member.username}</div></td>
             <td>{member.contact || '—'}</td>
-            <td>{memberStatusLabels[member.status] ?? member.status}</td>
-            <td>{member.invitation ? invitationLabels[member.invitation.status] ?? member.invitation.status : '无邀请'}</td>
+            <td>{memberStatusLabel(member.status)}</td>
+            <td>{member.invitation ? invitationStatusLabel(member.invitation.status) : '无邀请'}</td>
             <td>{formatDate(member.invitation?.expiresAt ?? null)}</td>
           </tr>
         ))}</tbody>
