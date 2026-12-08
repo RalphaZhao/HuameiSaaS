@@ -1,5 +1,5 @@
 import { apiRequest, type Account } from './auth'
-import { entityApi, type EntityRecord, type OrganizationKind } from './organizations'
+import { entityApi, type EntityRecord, type EntityScope, type OrganizationKind } from './organizations'
 import type { MenuGroup, Page } from './pages'
 import type { TenantStatus } from './tenants'
 
@@ -145,11 +145,11 @@ export function clearScopeNameCache(): void {
   scopeCatalogCache.clear()
 }
 
-async function loadAllEntities(kind: OrganizationKind): Promise<EntityRecord[]> {
+async function loadAllEntities(kind: OrganizationKind, entityScope: EntityScope = { kind: 'tenant' }): Promise<EntityRecord[]> {
   const items: EntityRecord[] = []
   let page = 1
   while (true) {
-    const result = await entityApi.list({ kind: 'tenant' }, kind, {
+    const result = await entityApi.list(entityScope, kind, {
       q: '', status: '', page, pageSize: 100,
     })
     items.push(...result.items)
@@ -195,6 +195,22 @@ function scopeId(scopeType: ScopeType, organizationId: string | null, storeId: s
   return [scopeType, organizationId ?? 'unknown', storeId ?? '-', departmentId ?? '-'].join(':')
 }
 
+export async function loadPlatformScopeOptions(tenantId: string): Promise<SelectableScope[]> {
+  const scope: EntityScope = { kind: 'platform', tenantId }
+  const [organizations, stores, departments] = await Promise.all([
+    loadAllEntities('organizations', scope).catch(() => []),
+    loadAllEntities('stores', scope).catch(() => []),
+    loadAllEntities('departments', scope).catch(() => []),
+  ])
+  const catalog = emptyCatalog()
+  catalog.organizations = organizations
+  catalog.stores = stores
+  catalog.departments = departments
+  for (const item of organizations) catalog.organizationNames.set(item.id, item.name)
+  for (const item of stores) catalog.storeNames.set(item.id, item.name)
+  for (const item of departments) catalog.departmentNames.set(item.id, item.name)
+  return catalogOptions(catalog)
+}
 function normalizeScope(scope: VisibleScopePayload, index: number, catalog: ScopeCatalog): VisibleScope {
   const scopeType = scope.scopeType ?? 'organization'
   const organizationId = scope.organizationId ?? null
