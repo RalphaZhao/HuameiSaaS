@@ -258,6 +258,7 @@ class AccessGovernanceService:
                     connection, request_id, actor, "access.role.create" if not role else "access.role.update",
                     new_role_id, tenant_id, "success", now, reason="PREVIEW_CONFIRMED",
                     before=before, after=result.model_dump(mode="json", by_alias=True),
+                    role_versions=[result.version], authorization_snapshot=_role_snapshot(result),
                 )
                 return result
         except AccessError as error:
@@ -303,6 +304,7 @@ class AccessGovernanceService:
                     connection, request_id, actor, "access.role.status", role_id, tenant_id,
                     "success", now, reason=data.reason, before=before,
                     after=result.model_dump(mode="json", by_alias=True),
+                    role_versions=[result.version], authorization_snapshot=_role_snapshot(result),
                 )
                 return result
         except AccessError as error:
@@ -564,10 +566,13 @@ class AccessGovernanceService:
         self, connection, request_id: str, actor: GovernanceActor, action: str,
         role_id: str, tenant_id: str | None, outcome: str, now: datetime, *,
         reason: str | None = None, before: dict | None = None, after: dict | None = None,
+        role_versions: list[int] | None = None,
+        authorization_snapshot: dict | None = None,
     ) -> None:
         TenantAuthRepository(connection).audit(
             request_id, actor.actor_type, actor.member_id, actor.account_id, tenant_id,
             action, "role", role_id, outcome, now, reason=reason, before=before, after=after,
+            role_versions=role_versions, authorization_snapshot=authorization_snapshot,
         )
 
     def _record_rejection(
@@ -658,3 +663,12 @@ def _digest(value: str) -> bytes:
 
 def _not_found() -> AccessError:
     return AccessError(404, "RESOURCE_NOT_FOUND", "资源不存在或当前账号无权访问")
+
+def _role_snapshot(role: Role) -> dict:
+    return {
+        "roleId": str(role.id),
+        "roleVersion": role.version,
+        "surface": role.surface,
+        "status": role.status,
+        "actionCodes": role.action_codes,
+    }
