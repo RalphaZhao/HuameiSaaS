@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
 import {
   roleApi,
@@ -6,11 +6,14 @@ import {
   type Role,
   type RoleFilters,
   type RoleList,
+  type RoleMember,
   type RolePreview,
+  type RoleVersion,
   type RoleStatus,
   type RoleSurface,
   type RoleWriteInput,
 } from './governance'
+import { IdempotencyKeys } from './idempotency'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 
 const pageSize = 20
@@ -34,12 +37,18 @@ interface RoleForm {
 
 const emptyForm: RoleForm = { code: '', name: '', description: '', actionCodes: [], version: 0 }
 
-export function RolesPage({ onExpired }: { onExpired: () => void }) {
-  const [surface, setSurface] = useState<RoleSurface>('platform')
+export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTenantId = '' }: {
+  onExpired: () => void
+  context?: 'platform' | 'tenant'
+  tenantId?: string
+}) {
+  const [surface, setSurface] = useState<RoleSurface>(context === 'tenant' ? 'tenant_custom' : 'platform')
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<RoleStatus | ''>('')
-  const [tenantId, setTenantId] = useState('')
-  const [filters, setFilters] = useState<RoleFilters>({ q: '', surface: 'platform', status: '', tenantId: '', page: 1, pageSize })
+  const [tenantId, setTenantId] = useState(fixedTenantId)
+  const [filters, setFilters] = useState<RoleFilters>(() => ({
+    q: '', surface: context === 'tenant' ? 'tenant_custom' : 'platform', status: '', tenantId: fixedTenantId, page: 1, pageSize,
+  }))
   const [result, setResult] = useState<RoleList>(initialList)
   const [actions, setActions] = useState<PermissionAction[]>([])
   const [pending, setPending] = useState(true)
@@ -54,8 +63,17 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [reason, setReason] = useState('')
+  const [members, setMembers] = useState<RoleMember[]>([])
+  const [versions, setVersions] = useState<RoleVersion[]>([])
+  const idempotency = useRef(new IdempotencyKeys())
 
   useEffect(() => {
+    if (surface !== 'platform' && !tenantId) {
+      setResult(initialList)
+      setPending(false)
+      setError('租户模板和租户专属角色必须先指定租户。')
+      return
+    }
     const controller = new AbortController()
     setPending(true)
     setError('')
@@ -70,13 +88,13 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
       if (!controller.signal.aborted) setPending(false)
     })
     return () => controller.abort()
-  }, [filters, onExpired, revision])
+  }, [filters, onExpired, revision, surface, tenantId])
 
   useEffect(() => {
     const controller = new AbortController()
-    roleApi.actions(controller.signal).then((data) => setActions(data.items)).catch(() => setActions([]))
+    roleApi.actions(surface === 'platform' ? 'platform' : 'tenant', controller.signal).then((data) => setActions(data.items)).catch(() => setActions([]))
     return () => controller.abort()
-  }, [])
+  }, [surface])
 
   const pages = Math.max(1, Math.ceil(result.total / result.pageSize))
   const permissions = result.permissions
@@ -93,14 +111,18 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
     setEditing(undefined)
     setCreating(false)
     setPreview(undefined)
-    setFilters((current) => ({ ...current, surface: next, tenantId: next === 'tenant_custom' ? tenantId : '', page: 1 }))
+    setFilters((current) => ({ ...current, surface: next, tenantId: next === 'platform' ? '' : tenantId, page: 1 }))
   }
 
   async function openDetail(role: Role) {
     clearAction()
     try {
-      const detail = await roleApi.detail(role.id)
+      const [detail, memberData, versionData] = await Promise.all([
+        roleApi.detail(role.id), roleApi.members(role.id), roleApi.versions(role.id),
+      ])
       setSelected(detail)
+      setMembers(memberData.items)
+      setVersions(versionData.items)
     } catch (failure) {
       handleTenantError(failure, onExpired, setActionError)
     }
@@ -142,7 +164,7 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
         surface: editing?.surface ?? surface, tenantId: tenantId || null,
         actionCodes: form.actionCodes, version: form.version,
       }
-      const data = await roleApi.preview(editing?.id ?? null, payload)
+      const data = await roleApi.preview({ ...payload, roleId: editing?.id ?? null })
       setPreview(data)
       setNotice('差异预览已生成，请确认后保存。')
     } catch (failure) {
@@ -173,7 +195,10 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
         surface: editing?.surface ?? surface, tenantId: tenantId || null,
         actionCodes: form.actionCodes, version: form.version, previewToken: preview.previewToken,
       }
-      const saved = editing ? await roleApi.update(editing.id, payload) : await roleApi.create(payload)
+      const fingerprint = { ...payload, editingId: editing?.id ?? null }
+      const key = idempotency.current.keyFor(fingerprint)
+      const saved = editing ? await roleApi.update(editing.id, payload, key) : await roleApi.create(payload, key)
+      idempotency.current.clear()
       setSelected(saved)
       setEditing(undefined)
       setCreating(false)
@@ -202,7 +227,8 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
     clearAction()
     try {
       const next: RoleStatus = target.status === 'active' ? 'disabled' : 'active'
-      const updated = await roleApi.changeStatus(target.id, target.version, next, submittedReason)
+      const body = { version: target.version, status: next, reason: submittedReason }
+      const updated = await roleApi.changeStatus(target.id, body.version, body.status, body.reason, idempotency.current.keyFor(body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -214,6 +240,9 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
     }
   }
 
+  const availableSurfaces: RoleSurface[] = context === 'tenant'
+    ? ['tenant_template', 'tenant_custom']
+    : ['platform', 'tenant_template', 'tenant_custom']
   const actionsByRisk = {
     high: actions.filter((action) => action.risk === 'high'),
     medium: actions.filter((action) => action.risk === 'medium'),
@@ -225,7 +254,7 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
       {permissions.canCreate && <button type="button" className="primary-button" onClick={openCreate}>新建角色</button>}
     </div>
     <div className="detail-tabs role-surfaces" role="tablist" aria-label="角色分面">
-      {(Object.keys(surfaceLabels) as RoleSurface[]).map((item) => <button key={item} type="button" role="tab"
+      {availableSurfaces.map((item) => <button key={item} type="button" role="tab"
         aria-selected={surface === item} className={surface === item ? 'active' : ''} onClick={() => changeSurface(item)}>
         {surfaceLabels[item]}
       </button>)}
@@ -238,7 +267,7 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
       <label>状态<select value={status} onChange={(event) => setStatus(event.target.value as RoleStatus | '')}>
         <option value="">全部状态</option><option value="active">正常</option><option value="disabled">停用</option>
       </select></label>
-      {surface === 'tenant_custom' && <label>租户 ID<input value={tenantId} onChange={(event) => setTenantId(event.target.value)} /></label>}
+      {surface !== 'platform' && <label>租户 ID<input required value={tenantId} onChange={(event) => setTenantId(event.target.value)} /></label>}
       <div className="filter-actions"><button className="primary-button" disabled={pending}>查询</button></div>
     </form>
 
@@ -252,7 +281,7 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
         <td><strong>{role.name}</strong><div className="cell-subtitle">{role.code}</div></td>
         <td>{surfaceLabels[role.surface]}</td><td>{role.version}</td><td>{role.affectedMemberCount}</td>
         <td>{role.status === 'active' ? '正常' : '停用'}{role.builtIn && <div className="cell-subtitle">内置角色</div>}</td>
-        <td><button className="quiet-button" onClick={() => openDetail(role)}>查看详情</button>{permissions.canEdit && <button className="quiet-button" onClick={() => openEdit(role)}>编辑</button>}</td>
+        <td><button className="quiet-button" onClick={() => openDetail(role)}>查看详情</button>{permissions.canEdit && !isProtectedRole(role) && <button className="quiet-button" onClick={() => openEdit(role)}>编辑</button>}</td>
       </tr>)}</tbody>
     </table></div>}
     {result.total > 0 && <div className="pagination"><span>共 {result.total} 个角色</span><div>
@@ -264,13 +293,31 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
     {selected && <section className="detail-section role-detail" aria-labelledby="role-detail-heading">
       <div className="section-heading"><div><h3 id="role-detail-heading">{selected.name}</h3><p>{selected.code} · {surfaceLabels[selected.surface]} · 版本 {selected.version}</p></div>
         <button className="quiet-button" onClick={() => setSelected(undefined)}>关闭详情</button></div>
+      {isProtectedRole(selected) && <p className="risk-banner" role="status">内置管理员角色受保护，不能编辑或停用。</p>}
       <p>{selected.description || '暂无角色说明。'}</p>
       <p>受影响成员：{selected.affectedMemberCount} 位</p>
       <ul className="permission-tags">{selected.actionCodes.map((code) => {
         const action = actions.find((item) => item.code === code)
         return <li key={code} className={action?.risk === 'high' ? 'high-risk' : ''}>{action?.name ?? '未知动作'} · {riskText(action?.risk)}</li>
       })}</ul>
-      {permissions.canDisable && !selected.builtIn && <div className="member-action">
+      <h4>当前成员</h4>
+      {members.length === 0 ? <p className="empty-inline">暂无受影响成员。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
+        <thead><tr><th>成员</th><th>类型</th><th>状态</th><th>authEpoch</th><th>角色版本</th></tr></thead>
+        <tbody>{members.map((member) => <tr key={member.id}>
+          <td>{member.displayName}<div className="cell-subtitle">{member.username}</div></td>
+          <td>{member.subjectType === 'platform_account' ? '平台账号' : '租户成员'}</td>
+          <td>{member.status}</td><td>{member.authEpoch}</td><td>{member.roleVersion}</td>
+        </tr>)}</tbody>
+      </table></div>}
+      <h4>版本历史</h4>
+      {versions.length === 0 ? <p className="empty-inline">暂无版本历史。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
+        <thead><tr><th>版本</th><th>名称</th><th>动作数</th><th>状态</th><th>创建时间</th></tr></thead>
+        <tbody>{versions.map((version) => <tr key={`${version.roleId}-${version.version}`}>
+          <td>{version.version}</td><td>{version.name}</td><td>{version.actionCodes.length}</td>
+          <td>{version.status === 'active' ? '正常' : '停用'}</td><td>{formatDateTime(version.createdAt)}</td>
+        </tr>)}</tbody>
+      </table></div>}
+      {permissions.canDisable && !isProtectedRole(selected) && <div className="member-action">
         <h4>{selected.status === 'active' ? '停用角色' : '启用角色'}</h4>
         <label>状态变更原因<input value={reason} onChange={(event) => setReason(event.target.value)} /></label>
         <button className="quiet-button" disabled={busy} onClick={() => changeStatus(selected)}>{selected.status === 'active' ? '停用角色' : '启用角色'}</button>
@@ -286,7 +333,7 @@ export function RolesPage({ onExpired }: { onExpired: () => void }) {
             onChange={(event) => changeForm({ name: event.target.value })} /></label>
           <label>角色说明<input value={form.description} disabled={busy}
             onChange={(event) => changeForm({ description: event.target.value })} /></label>
-          {currentSurface === 'tenant_custom' && <label>租户 ID<input required value={tenantId} disabled={busy}
+          {currentSurface !== 'platform' && <label>租户 ID<input required value={tenantId} disabled={busy}
             onChange={(event) => { setTenantId(event.target.value); setPreview(undefined) }} /></label>}</div>
         <div className="action-groups">{(['high', 'medium', 'low'] as const).map((risk) => <fieldset key={risk}>
           <legend>{riskText(risk)}动作</legend>
@@ -323,4 +370,12 @@ function riskText(risk: PermissionAction['risk'] | undefined): string {
   if (risk === 'medium') return '中风险'
   if (risk === 'low') return '低风险'
   return '风险待确认'
+}
+function isProtectedRole(role: Role): boolean {
+  return role.builtIn || role.code === 'platform_admin' || role.code === 'tenant_admin'
+}
+const dateTimeFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+function formatDateTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : dateTimeFormatter.format(date)
 }

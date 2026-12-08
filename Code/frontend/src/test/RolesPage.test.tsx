@@ -15,7 +15,7 @@ const highAction: PermissionAction = {
   code: 'platform.role.manage', name: '管理平台角色', description: '修改角色', risk: 'high', surface: 'platform', highRisk: true,
 }
 const role: Role = {
-  id: 'role-1', code: 'platform_admin', name: '平台管理员', description: '平台管理', surface: 'platform',
+  id: 'role-1', code: 'platform_operator', name: '平台运营角色', description: '平台管理', surface: 'platform',
   tenantId: null, tenantName: null, status: 'active', version: 3, actionCodes: [lowAction.code],
   affectedMemberCount: 2, builtIn: false,
 }
@@ -32,13 +32,13 @@ describe('RolesPage', () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
       async (input, init) => {
         const url = String(input)
-        if (url.startsWith('/api/platform/roles?')) return response(200, roleList())
-        if (url === '/api/platform/actions') return response(200, { items: [lowAction, highAction] })
-        if (url === '/api/platform/roles/role-1/preview') return response(200, {
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
+        if (url === '/api/access/actions?surface=platform') return response(200, { items: [lowAction, highAction] })
+        if (url === '/api/access/roles/revision-preview') return response(200, {
           previewToken: 'preview-token-1', expiresAt: '2026-12-10T00:00:00Z', roleVersion: 3, nextVersion: 4,
           affectedMemberCount: 2, addedActions: [highAction], removedActions: [lowAction], addedHighRiskActions: [highAction],
         })
-        if (url === '/api/platform/roles/role-1' && init?.method === 'PATCH') return response(200, {
+        if (url === '/api/access/roles/role-1' && init?.method === 'PUT') return response(200, {
           ...role, version: 4, actionCodes: [highAction.code],
         })
         throw new Error('未预期的请求：' + url)
@@ -63,8 +63,82 @@ describe('RolesPage', () => {
     expect(save).toBeEnabled()
     await user.click(save)
 
-    await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/platform/roles/role-1' && call[1]?.method === 'PATCH')).toBe(true))
-    const call = fetchMock.mock.calls.find((entry) => String(entry[0]) === '/api/platform/roles/role-1' && entry[1]?.method === 'PATCH')!
+    await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/access/roles/role-1' && call[1]?.method === 'PUT')).toBe(true))
+    const call = fetchMock.mock.calls.find((entry) => String(entry[0]) === '/api/access/roles/role-1' && entry[1]?.method === 'PUT')!
+    expect(new Headers(call[1]?.headers).get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/)
     expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 3, previewToken: 'preview-token-1', actionCodes: [highAction.code] })
+  })
+
+  it('内置管理员角色隐藏编辑和停用入口并展示保护说明', async () => {
+    const builtIn = { ...role, code: 'platform_admin', name: '平台管理员', builtIn: true }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url.startsWith('/api/access/roles?')) return response(200, {
+          ...roleList(), items: [builtIn],
+        })
+        if (url === '/api/access/actions?surface=platform') return response(200, { items: [lowAction] })
+        if (url === '/api/access/roles/role-1') return response(200, builtIn)
+        if (url === '/api/access/roles/role-1/members') return response(200, { items: [{
+          id: 'member-1', memberId: null, accountId: 'account-1', subjectType: 'platform_account',
+          username: 'platform.one', displayName: '平台成员', status: 'active', authEpoch: 4, roleVersion: 2,
+        }] })
+        if (url === '/api/access/roles/role-1/versions') return response(200, { items: [{
+          roleId: 'role-1', version: 2, surface: 'platform', code: 'platform_admin', name: '平台管理员',
+          description: '平台管理', status: 'active', actionCodes: [lowAction.code], createdAt: '2026-12-01T00:00:00Z',
+        }] })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<RolesPage onExpired={vi.fn()} />)
+
+    await screen.findByText('平台管理员')
+    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '查看详情' }))
+    expect(await screen.findByText('内置管理员角色受保护，不能编辑或停用。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '停用角色' })).not.toBeInTheDocument()
+    expect(screen.getByText('平台成员')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '版本历史' })).toBeInTheDocument()
+  })
+
+  it('租户角色页使用固定 tenantId 并加载 tenant actions', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
+        if (url === '/api/access/actions?surface=tenant') return response(200, { items: [lowAction] })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<RolesPage context="tenant" tenantId="tenant-1" onExpired={vi.fn()} />)
+
+    await screen.findByText('平台运营角色')
+    const roleListCall = fetchMock.mock.calls.find((call) => String(call[0]).startsWith('/api/access/roles?'))
+    expect(String(roleListCall?.[0])).toContain('tenantId=tenant-1')
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/access/actions?surface=tenant')).toBe(true)
+  })
+
+  it('租户模板和专属角色没有 tenantId 时不查询', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
+        if (url === '/api/access/actions?surface=platform' || url === '/api/access/actions?surface=tenant') {
+          return response(200, { items: [lowAction] })
+        }
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<RolesPage onExpired={vi.fn()} />)
+
+    await screen.findByText('平台运营角色')
+    await user.click(screen.getByRole('tab', { name: '租户模板' }))
+    expect(await screen.findByText('租户模板和租户专属角色必须先指定租户。')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('surface=tenant_template'))).toBe(false)
   })
 })
