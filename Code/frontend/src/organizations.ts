@@ -115,14 +115,16 @@ export const entityApi = {
 
 export function uniqueOrganizations(scopes: VisibleScope[]): { id: string; name: string }[] {
   const organizations = new Map<string, string>()
-  for (const scope of scopes) organizations.set(scope.organizationId, scope.organizationName)
+  for (const scope of scopes) {
+    if (scope.organizationId) organizations.set(scope.organizationId, scope.organizationName)
+  }
   return Array.from(organizations, ([id, name]) => ({ id, name }))
 }
 
 export function uniqueStores(scopes: VisibleScope[], organizationId: string): { id: string; name: string }[] {
   const stores = new Map<string, string>()
   for (const scope of scopes) {
-    if (scope.organizationId === organizationId && scope.storeId) stores.set(scope.storeId, scope.storeName ?? scope.storeId)
+    if (scope.organizationId === organizationId && scope.storeId) stores.set(scope.storeId, scope.storeName ?? '门店')
   }
   return Array.from(stores, ([id, name]) => ({ id, name }))
 }

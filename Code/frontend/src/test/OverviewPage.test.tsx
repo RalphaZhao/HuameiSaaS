@@ -26,6 +26,7 @@ const workspace: TenantWorkspace = {
     canManageMembers: false,
   },
   visibleScopes: [],
+  scopeOptions: [],
 }
 
 describe('OverviewPage', () => {

@@ -235,7 +235,7 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
   }
 
   const pages = Math.max(1, Math.ceil(result.total / result.pageSize))
-  const organizationNames = new Map(visibleScopes.map((item) => [item.organizationId, item.organizationName]))
+  const organizationNames = new Map(visibleScopes.flatMap((item) => item.organizationId ? [[item.organizationId, item.organizationName] as const] : []))
   const storeNames = new Map(visibleScopes.flatMap((item) => item.storeId ? [[item.storeId, item.storeName ?? item.storeId] as const] : []))
 
   return (

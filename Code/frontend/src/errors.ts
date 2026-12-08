@@ -23,6 +23,8 @@ const messages: Record<string, string> = {
   LAST_ADMIN_PROTECTED: '不能停用、移除或收窄最后一位有效租户管理员。',
   SCOPE_EXPANSION_DENIED: '不能授予超出当前账号授权范围的机构、门店或部门。',
   INVITATION_DELIVERY_UNAVAILABLE: '邀请投递服务暂时不可用，请稍后重试。',
+  INVITATION_OUTBOX_UNAVAILABLE: '邀请加密配置不可用，请联系平台管理员。',
+  INVITATION_OUTBOX_KEY_INVALID: '邀请加密配置不可用，请联系平台管理员检查密钥配置。',
   INVITATION_EXPIRED: '邀请已过期，请联系租户管理员重新发送邀请。',
   INVITATION_INVALID: '邀请链接无效，请核对链接后重试。',
   INVITATION_REVOKED: '邀请已撤销，请联系租户管理员重新发送邀请。',

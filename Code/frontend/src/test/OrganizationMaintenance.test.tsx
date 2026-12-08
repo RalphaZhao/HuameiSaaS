@@ -23,7 +23,7 @@ const organization: Organization = {
 
 const scope = { kind: 'platform' as const, tenantId: 'tenant-1' }
 const visibleScopes = [{
-  id: 'organization-1::', organizationId: 'organization-1', organizationName: '初始机构',
+  id: 'organization-1::', scopeType: 'organization' as const, organizationId: 'organization-1', organizationName: '初始机构',
   storeId: null, storeName: null, departmentId: null, departmentName: null,
 }]
 

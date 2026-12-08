@@ -42,7 +42,7 @@ export function newMemberForm(scopes: VisibleScope[]): MemberFormState {
 
 export function scopeInputFromForm(form: MemberFormState, visibleScopes: VisibleScope[]): MemberScopeInput | undefined {
   const chosen = visibleScopes.find((item) => item.id === form.scopeId)
-  if (!chosen || !form.roleId.trim()) return undefined
+  if (!chosen || !chosen.organizationId || !form.roleId.trim()) return undefined
   return {
     roleId: form.roleId.trim(),
     organizationId: chosen.organizationId,

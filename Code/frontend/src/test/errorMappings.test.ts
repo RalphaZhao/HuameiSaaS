@@ -15,6 +15,8 @@ const b3Codes = [
   'INVITATION_DELIVERY_UNAVAILABLE',
   'INVITATION_EXPIRED',
   'INVITATION_INVALID',
+  'INVITATION_OUTBOX_KEY_INVALID',
+  'INVITATION_OUTBOX_UNAVAILABLE',
   'INVITATION_REQUIRED',
   'INVITATION_REVOKED',
   'INVITATION_USED',
@@ -49,6 +51,8 @@ describe('B3 error mappings', () => {
     ['SCOPE_EXPANSION_DENIED', '超出当前账号授权范围'],
     ['INVALID_MEMBER_STATUS', '当前成员状态不允许'],
     ['PASSWORD_POLICY', '至少三类'],
+    ['INVITATION_OUTBOX_UNAVAILABLE', '邀请加密配置不可用'],
+    ['INVITATION_OUTBOX_KEY_INVALID', '邀请加密配置不可用'],
   ])('将 %s 映射为明确中文提示', (code, message) => {
     expect(tenantError(new ApiError(409, code, 'raw server message'))).toContain(message)
   })

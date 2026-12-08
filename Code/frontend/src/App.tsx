@@ -253,21 +253,21 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'tenant-organizations' && (
         <OrganizationMaintenance kind="organizations" scope={{ kind: 'tenant' }}
           permissions={{ canRead: workspace.permissions.canReadOrganizations, canManage: workspace.permissions.canManageOrganizations }}
-          visibleScopes={workspace.visibleScopes} onExpired={onExpired}
+          visibleScopes={workspace.scopeOptions} onExpired={onExpired}
           canCreate={canCreateOrganization(workspace.permissions, workspace.visibleScopes)} />
       )}
       {current.name === 'tenant-stores' && (
         <OrganizationMaintenance kind="stores" scope={{ kind: 'tenant' }}
           permissions={{ canRead: workspace.permissions.canReadStores, canManage: workspace.permissions.canManageStores }}
-          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+          visibleScopes={workspace.scopeOptions} onExpired={onExpired} />
       )}
       {current.name === 'tenant-departments' && (
         <OrganizationMaintenance kind="departments" scope={{ kind: 'tenant' }}
           permissions={{ canRead: workspace.permissions.canReadDepartments, canManage: workspace.permissions.canManageDepartments }}
-          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+          visibleScopes={workspace.scopeOptions} onExpired={onExpired} />
       )}
       {current.name === 'tenant-members' && (
-        <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={workspace.visibleScopes} onExpired={onExpired}
+        <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={workspace.scopeOptions} onExpired={onExpired}
           permissions={{
             canRead: workspace.permissions.canReadMembers,
             canManage: workspace.permissions.canManageMembers,

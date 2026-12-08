@@ -67,7 +67,7 @@ describe('MemberManagement', () => {
     render(
       <MemberManagement scope={{ kind: 'tenant' }} onExpired={vi.fn()} permissions={permissions}
         visibleScopes={[{
-          id: 'organization-1::', organizationId: 'organization-1', organizationName: '测试机构',
+          id: 'organization-1::', scopeType: 'organization', organizationId: 'organization-1', organizationName: '测试机构',
           storeId: null, storeName: null, departmentId: null, departmentName: null,
         }]} />,
     )

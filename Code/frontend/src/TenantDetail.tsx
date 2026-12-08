@@ -343,6 +343,7 @@ function OrganizationPanel({ detail, workspace, onExpired }: { detail: TenantDet
 function platformScopes(detail: TenantDetailData): VisibleScope[] {
   const scopes: VisibleScope[] = detail.organizations.map((organization) => ({
     id: 'organization:' + organization.id,
+    scopeType: 'organization',
     organizationId: organization.id,
     organizationName: organization.name,
     storeId: null,
@@ -353,6 +354,7 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
   for (const store of detail.stores) {
     scopes.push({
       id: 'store:' + store.id,
+      scopeType: 'store',
       organizationId: store.organizationId,
       organizationName: detail.organizations.find((item) => item.id === store.organizationId)?.name ?? store.organizationId,
       storeId: store.id,
@@ -364,6 +366,7 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
   for (const department of detail.departments) {
     scopes.push({
       id: 'department:' + department.id,
+      scopeType: 'department',
       organizationId: department.organizationId,
       organizationName: detail.organizations.find((item) => item.id === department.organizationId)?.name ?? department.organizationId,
       storeId: department.storeId,

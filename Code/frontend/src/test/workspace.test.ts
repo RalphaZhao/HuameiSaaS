@@ -25,6 +25,7 @@ function workspace(overrides: Partial<TenantWorkspace['permissions']> = {}): Ten
       ...overrides,
     },
     visibleScopes: [],
+    scopeOptions: [],
   }
 }
 
@@ -34,6 +35,7 @@ function workspacePayload(permissions: TenantWorkspace['permissions']) {
     tenant: { id: 'tenant-1', code: 'TENANT-001', name: '测试租户', status: 'active' },
     permissions,
     visibleScopes: [{
+      scopeType: 'organization',
       organizationId: '10000000-0000-4000-8000-000000000001',
       storeId: '10000000-0000-4000-8000-000000000002',
       departmentId: '10000000-0000-4000-8000-000000000003',
@@ -41,12 +43,73 @@ function workspacePayload(permissions: TenantWorkspace['permissions']) {
   }
 }
 
+function tenantScopePayload(permissions: TenantWorkspace['permissions']) {
+  return {
+    account: { id: 'member-1', username: 'admin.one', displayName: '租户管理员' },
+    tenant: { id: 'tenant-1', code: 'TENANT-001', name: '测试租户', status: 'active' },
+    permissions,
+    visibleScopes: [{ scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }],
+  }
+}
+
+function scopeCatalogFetchMock(permissions: TenantWorkspace['permissions']) {
+  return vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+    async (input) => {
+      const url = String(input)
+      if (url === '/api/tenant/workspace') return response(200, tenantScopePayload(permissions))
+      if (url.startsWith('/api/tenant/organizations?')) return response(200, {
+        items: [{ id: 'organization-1', tenantId: 'tenant-1', code: 'ORG-001', name: '华东机构', status: 'active', effectiveStatus: 'active', version: 1 }],
+        total: 1, page: 1, pageSize: 100,
+      })
+      if (url.startsWith('/api/tenant/stores?')) return response(200, {
+        items: [{ id: 'store-1', tenantId: 'tenant-1', organizationId: 'organization-1', code: 'STORE-001', name: '上海门店', address: '测试路', confirmedBy: '确认人', status: 'active', effectiveStatus: 'active', version: 1 }],
+        total: 1, page: 1, pageSize: 100,
+      })
+      if (url.startsWith('/api/tenant/departments?')) return response(200, {
+        items: [{ id: 'department-1', tenantId: 'tenant-1', organizationId: 'organization-1', storeId: 'store-1', code: 'DEPT-001', name: '销售部', scope: 'store', status: 'active', effectiveStatus: 'active', version: 1 }],
+        total: 1, page: 1, pageSize: 100,
+      })
+      throw new Error('未预期的请求：' + url)
+    },
+  )
+}
 afterEach(() => {
   clearScopeNameCache()
   vi.unstubAllGlobals()
 })
 
 describe('tenantGroups', () => {
+  it('tenant scope 保持 null 组织且加载完整可选范围，不拼 null::', async () => {
+    const permissions = workspace({
+      canReadOrganizations: true, canReadStores: true, canReadDepartments: true,
+    }).permissions
+    const fetchMock = scopeCatalogFetchMock(permissions)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await workspaceApi.get()
+    expect(result.visibleScopes[0]).toMatchObject({
+      id: 'tenant', scopeType: 'tenant', organizationId: null, organizationName: '全租户',
+    })
+    expect(result.visibleScopes[0].id).not.toContain('null')
+    expect(result.scopeOptions.map((option) => option.id)).toEqual([
+      'organization:organization-1:-:-',
+      'store:organization-1:store-1:-',
+      'department:organization-1:store-1:department-1',
+    ])
+    expect(result.scopeOptions.map((option) => option.organizationName)).toEqual(['华东机构', '华东机构', '华东机构'])
+  })
+
+  it('tenant scope 无 read 权限时降级为空选项且不显示伪造机构', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, tenantScopePayload(workspace().permissions)))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await workspaceApi.get()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(result.visibleScopes[0].scopeType).toBe('tenant')
+    expect(result.visibleScopes[0].organizationId).toBeNull()
+    expect(result.scopeOptions).toEqual([])
+  })
   it('按 read 权限裁剪组织与成员菜单，并始终保留本人会话', () => {
     const groups = tenantGroups(workspace({ canReadStores: true, canReadMembers: false }))
     const paths = groups.flatMap((group) => group.pages.map((page) => page.path))
@@ -60,11 +123,11 @@ describe('tenantGroups', () => {
   it('只有机构级范围才允许新增机构', () => {
     const permissions = workspace({ canManageOrganizations: true }).permissions
     const organizationScope = {
-      id: 'org', organizationId: 'org-1', organizationName: '机构 1', storeId: null, storeName: null,
+      id: 'org', scopeType: 'organization' as const, organizationId: 'org-1', organizationName: '机构 1', storeId: null, storeName: null,
       departmentId: null, departmentName: null,
     }
     const storeScope = {
-      id: 'store', organizationId: 'org-1', organizationName: '机构 1', storeId: 'store-1', storeName: '门店 1',
+      id: 'store', scopeType: 'store' as const, organizationId: 'org-1', organizationName: '机构 1', storeId: 'store-1', storeName: '门店 1',
       departmentId: null, departmentName: null,
     }
     expect(canCreateOrganization(permissions, [organizationScope])).toBe(true)
