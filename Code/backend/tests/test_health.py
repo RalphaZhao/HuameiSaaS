@@ -21,7 +21,10 @@ class HealthTests(IsolatedAsyncioTestCase):
         ) as client:
             response = await client.get("/health")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "invitationDeliveryReady": False, "recoveryDeliveryReady": False})
+        self.assertEqual(response.json(), {
+            "status": "ok", "authenticationReady": False,
+            "invitationDeliveryReady": False, "recoveryDeliveryReady": False,
+        })
 
     async def test_health_reports_invitation_delivery_ready_with_isolated_key(self) -> None:
         with TemporaryDirectory() as recovery_dir:
@@ -40,9 +43,23 @@ class HealthTests(IsolatedAsyncioTestCase):
                 response = await client.get("/health")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {
-                "status": "ok", "invitationDeliveryReady": True,
-                "recoveryDeliveryReady": True,
+                "status": "ok", "authenticationReady": False,
+                "invitationDeliveryReady": True, "recoveryDeliveryReady": True,
             })
+
+    async def test_health_reports_authentication_ready_when_mysql_is_configured(self) -> None:
+        with patch.dict(os.environ, {
+            "HUAMEI_MYSQL_URL": "mysql://dev_user:dev_password@127.0.0.1:3306/dev_db",
+            "HUAMEI_AUTH_COOKIE_SECURE": "0",
+            "HUAMEI_AUTH_ORIGINS": "http://127.0.0.1:5173",
+        }, clear=True):
+            configured_app = create_app()
+        async with AsyncClient(
+            transport=ASGITransport(app=configured_app), base_url="http://testserver",
+        ) as client:
+            health = await client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertTrue(health.json()["authenticationReady"])
 
     def test_application_loads_environment_configuration(self) -> None:
         with patch.dict(os.environ, {"HUAMEI_APP_NAME": "测试管理后台"}, clear=False):

@@ -6,8 +6,14 @@ from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+BACKEND_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="HUAMEI_")
+    model_config = SettingsConfigDict(
+        env_prefix="HUAMEI_", env_file=BACKEND_ENV_FILE,
+        env_file_encoding="utf-8", extra="ignore",
+    )
 
     app_name: str = "华美 SaaS 管理后台"
     mysql_url: SecretStr | None = None
@@ -47,6 +53,10 @@ class Settings(BaseSettings):
     @property
     def environment(self) -> str:
         return self.env
+
+    @property
+    def authentication_ready(self) -> bool:
+        return self.mysql_url is not None and bool(self.mysql_url.get_secret_value().strip())
 
     @property
     def allowed_auth_origins(self) -> frozenset[str]:

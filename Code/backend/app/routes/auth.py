@@ -75,7 +75,10 @@ def _request_id(request: Request) -> str:
 def get_service(request: Request) -> AuthService:
     service = request.app.state.auth_service
     if service is None:
-        raise AuthError(503, "AUTH_UNAVAILABLE", "认证服务暂不可用")
+        raise AuthError(
+            503, "AUTH_UNAVAILABLE",
+            "认证服务未连接数据库，请设置 HUAMEI_MYSQL_URL 并重启后端",
+        )
     return service
 
 
