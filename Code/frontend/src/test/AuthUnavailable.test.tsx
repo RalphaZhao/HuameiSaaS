@@ -3,11 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { accessError } from '../access'
-import { ApiError, authError } from '../auth'
+import { ApiError, authError, backendUnavailableMessage } from '../auth'
 import { App } from '../App'
 
 const unavailableMessage = '后端认证服务未连接数据库。请在后端配置 HUAMEI_MYSQL_URL，然后重启后端并点击重试。'
-const networkMessage = '无法连接服务，请稍后重试。'
+const networkMessage = backendUnavailableMessage
 const platformUnavailable = {
   code: 'AUTH_UNAVAILABLE', message: '认证服务暂不可用', requestId: 'platform-request-503',
 }
@@ -76,6 +76,50 @@ describe('认证服务不可用诊断', () => {
     expect(screen.queryByText(unavailableMessage)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.some((call) => String(call[0]) === endpoint)).toBe(true)
+  })
+
+  it.each([
+    ['平台', '/platform/overview', '/api/auth/me'],
+    ['租户', '/tenant/overview', '/api/tenant/auth/me'],
+  ])('%s启动遇到 500 空正文时显示后端启动排查提示和重试按钮', async (_label, path, endpoint) => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(null, { status: 500 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>)
+
+    expect(await screen.findByText(backendUnavailableMessage)).toBeInTheDocument()
+    expect(screen.queryByText(unavailableMessage)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === endpoint)).toBe(true)
+  })
+
+  it.each([
+    ['平台', '/platform/overview', '/api/auth/me'],
+    ['租户', '/tenant/overview', '/api/tenant/auth/me'],
+  ])('%s启动遇到 500 非 JSON 时显示后端启动排查提示和重试按钮', async (_label, path, endpoint) => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => new Response('<html>proxy error</html>', {
+        status: 500, headers: { 'Content-Type': 'text/html' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>)
+
+    expect(await screen.findByText(backendUnavailableMessage)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === endpoint)).toBe(true)
+  })
+
+  it('500 业务响应只有通用“请求失败”时仍提示检查后端启动', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => response(500, { message: '请求失败，请稍后重试。' }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={['/platform/overview']}><App /></MemoryRouter>)
+
+    expect(await screen.findByText(backendUnavailableMessage)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
   })
 
   it('authError/accessError 对真实 503 与网络异常分别映射', () => {
