@@ -43,6 +43,10 @@ class AccessPermissions(ApiModel):
 
 
 class VisibleScope(ApiModel):
+    role_id: UuidValue | None = None
+    role_name: str | None = None
+    role_version: int | None = None
+    status: str | None = None
     scope_type: Literal["tenant", "organization", "store", "department"] = "organization"
     organization_id: UuidValue | None = None
     store_id: UuidValue | None = None

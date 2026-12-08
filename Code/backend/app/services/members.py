@@ -543,6 +543,8 @@ class MemberService:
     def _scope_models(rows: list[dict]) -> list[VisibleScope]:
         return [
             VisibleScope(
+                role_id=row.get("role_id"), role_name=row.get("role_name"),
+                role_version=row.get("role_version"), status=row.get("status"),
                 scope_type=row.get("scope_type", "organization"),
                 organization_id=row["scope_organization_id"], store_id=row["scope_store_id"],
                 department_id=row["scope_department_id"],

@@ -133,7 +133,8 @@ class TenantAuthRepository:
     def visible_scopes(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
             "SELECT DISTINCT grant_row.scope_type, grant_row.scope_organization_id, "
-            "grant_row.scope_store_id, grant_row.scope_department_id "
+            "grant_row.scope_store_id, grant_row.scope_department_id, grant_row.role_id, "
+            "role.name AS role_name, grant_row.role_version, grant_row.status "
             "FROM tenant_member_grants AS grant_row "
             "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
             "LEFT JOIN tenant_organizations AS organization "

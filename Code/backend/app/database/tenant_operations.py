@@ -281,10 +281,17 @@ class TenantOperationsRepository:
 
     def member_scopes(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
-            "SELECT DISTINCT scope_type, scope_organization_id, scope_store_id, scope_department_id "
-            "FROM tenant_member_grants WHERE tenant_id = %s AND member_id = %s "
-            "AND status = 'active' AND valid_from <= %s AND valid_until > %s "
-            "ORDER BY scope_organization_id, scope_store_id, scope_department_id",
+            "SELECT DISTINCT grant_row.scope_type, grant_row.scope_organization_id, "
+            "grant_row.scope_store_id, grant_row.scope_department_id, grant_row.role_id, "
+            "role.name AS role_name, grant_row.role_version, grant_row.status "
+            "FROM tenant_member_grants AS grant_row "
+            "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id "
+            "AND role.id = grant_row.role_id WHERE grant_row.tenant_id = %s "
+            "AND grant_row.member_id = %s AND grant_row.status = 'active' "
+            "AND grant_row.valid_from <= %s AND grant_row.valid_until > %s "
+            "AND role.status = 'active' "
+            "ORDER BY grant_row.scope_organization_id, grant_row.scope_store_id, "
+            "grant_row.scope_department_id, grant_row.role_id",
             (tenant_id, member_id, now, now),
         )
 
