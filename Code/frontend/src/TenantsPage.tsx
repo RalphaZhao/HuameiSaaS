@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError } from './auth'
+import { TenantDetail, type DetailTab } from './TenantDetail'
 import { TenantOnboarding } from './TenantOnboarding'
 import {
   handleTenantError,
@@ -14,6 +15,10 @@ import {
 
 const pageSize = 20
 const emptyList: TenantList = { items: [], total: 0, page: 1, pageSize }
+
+function detailTab(value: string | null): DetailTab {
+  return value === 'organization' || value === 'members' ? value : 'service'
+}
 
 export function TenantsPage({ onExpired }: { onExpired: () => void }) {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -35,12 +40,13 @@ export function TenantsPage({ onExpired }: { onExpired: () => void }) {
 
   if (tenantId) {
     return (
-      <section className="panel tenants-panel" aria-labelledby="tenant-detail-heading">
-        <p className="eyebrow">租户上下文</p>
-        <h2 id="tenant-detail-heading">租户详情</h2>
-        <p role="status">正在准备租户 {tenantId} 的详情页。</p>
-        <button type="button" className="quiet-button" onClick={() => setSearchParams({})}>返回租户列表</button>
-      </section>
+      <TenantDetail
+        tenantId={tenantId}
+        tab={detailTab(searchParams.get('tab'))}
+        onTabChange={(nextTab) => setSearchParams({ tenantId, tab: nextTab })}
+        onBack={() => setSearchParams({})}
+        onExpired={onExpired}
+      />
     )
   }
 
