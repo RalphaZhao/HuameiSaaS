@@ -91,7 +91,7 @@ export function authError(error: unknown): string {
     return '登录尝试次数过多' + wait + '。'
   }
   switch (error.code) {
-    case 'INVALID_CREDENTIALS': return '账号或密码错误。'
+    case 'INVALID_CREDENTIALS': return '账号或密码错误，请确认账号属于平台入口。'
     case 'LOGIN_RATE_LIMITED': return error.retryAfter
       ? `登录尝试次数过多，请在 ${error.retryAfter} 秒后重试。`
       : '登录尝试次数过多，请稍后重试。'

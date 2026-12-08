@@ -84,13 +84,14 @@ export function accessError(error: unknown): string {
     case 'TENANT_EXITED': return '当前租户已退出，不能登录。'
     case 'TENANT_EXPIRED': return '当前租户服务有效期已结束，请联系平台管理员。'
     case 'INVITATION_EXPIRED': return '邀请已过期，请联系租户管理员重新发送邀请。'
+    case 'INVITATION_REVOKED': return '邀请已撤销，请联系租户管理员重新发送邀请。'
     case 'INVITATION_USED':
     case 'INVITATION_REPLAYED':
       return '该邀请已使用，不能重复激活。'
     case 'INVITATION_INVALID': return '邀请链接无效，请核对链接后重试。'
     case 'PASSWORD_POLICY': return '密码不符合安全要求，请按页面规则重新设置。'
   }
-  if (error.status === 401) return '账号或密码错误，或当前会话已结束。'
+  if (error.status === 401) return '租户编码、账号或密码错误，请确认账号属于租户入口。'
   if (error.status === 403) return '当前请求无权执行，请联系管理员核对登录入口和权限。'
   if (error.status === 404) return '邀请或租户信息不存在，请核对链接。'
   if (error.status === 409) return '该邀请已经处理，不能重复提交。'

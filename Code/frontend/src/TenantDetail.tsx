@@ -14,7 +14,7 @@ import {
   type TenantDetail as TenantDetailData,
   type TenantStatus,
 } from './tenants'
-import type { VisibleScope } from './workspace'
+import { hasAction, memberActions, workspaceApi, type TenantWorkspace, type VisibleScope } from './workspace'
 
 export type DetailTab = 'service' | 'organization' | 'members'
 
@@ -40,6 +40,9 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
   const [pending, setPending] = useState(true)
   const [loadError, setLoadError] = useState<LoadError>()
   const [revision, setRevision] = useState(0)
+  const [workspace, setWorkspace] = useState<TenantWorkspace>()
+  const [workspacePending, setWorkspacePending] = useState(true)
+  const [workspaceError, setWorkspaceError] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -54,6 +57,22 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
     })
     return () => controller.abort()
   }, [onExpired, revision, tenantId])
+
+  useEffect(() => {
+    if (tab === 'service') return
+    const controller = new AbortController()
+    setWorkspacePending(true)
+    setWorkspaceError('')
+    workspaceApi.platformTenant(tenantId, controller.signal).then(setWorkspace).catch((failure: unknown) => {
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) setWorkspaceError('当前账号无权限查看该租户的组织和成员。')
+      else setWorkspaceError(tenantError(failure))
+    }).finally(() => {
+      if (!controller.signal.aborted) setWorkspacePending(false)
+    })
+    return () => controller.abort()
+  }, [onExpired, tab, tenantId])
 
   function replaceTenant(tenant: Tenant) {
     setDetail((current) => current ? { ...current, tenant } : current)
@@ -113,10 +132,12 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
             onUpdated={replaceTenant} onRefresh={() => setRevision((value) => value + 1)} onExpired={onExpired} />
         )}
         {tab === 'organization' && (
-          <OrganizationPanel detail={detail} onExpired={onExpired} />
+          workspace ? <OrganizationPanel detail={detail} workspace={workspace} onExpired={onExpired} />
+            : <WorkspaceAccessState pending={workspacePending} error={workspaceError} />
         )}
         {tab === 'members' && (
-          <MemberPanel detail={detail} onExpired={onExpired} />
+          workspace ? <MemberPanel detail={detail} workspace={workspace} onExpired={onExpired} />
+            : <WorkspaceAccessState pending={workspacePending} error={workspaceError} />
         )}
       </div>
     </section>
@@ -300,17 +321,17 @@ function ServicePanel({ tenant, permissions, onUpdated, onRefresh, onExpired }: 
   )
 }
 
-function OrganizationPanel({ detail, onExpired }: { detail: TenantDetailData; onExpired: () => void }) {
+function OrganizationPanel({ detail, workspace, onExpired }: { detail: TenantDetailData; workspace: TenantWorkspace; onExpired: () => void }) {
   const scopes = platformScopes(detail)
   const scope = { kind: 'platform' as const, tenantId: detail.tenant.id }
   return (
     <div className="detail-stack">
       <OrganizationMaintenance kind="organizations" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
-        permissions={{ canRead: detail.permissions.canReadOrganizations, canManage: detail.permissions.canManageOrganizations }} />
+        permissions={{ canRead: workspace.permissions.canReadOrganizations, canManage: workspace.permissions.canManageOrganizations }} />
       <OrganizationMaintenance kind="stores" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
-        permissions={{ canRead: detail.permissions.canReadStores, canManage: detail.permissions.canManageStores }} />
+        permissions={{ canRead: workspace.permissions.canReadStores, canManage: workspace.permissions.canManageStores }} />
       <OrganizationMaintenance kind="departments" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
-        permissions={{ canRead: detail.permissions.canReadDepartments, canManage: detail.permissions.canManageDepartments }} />
+        permissions={{ canRead: workspace.permissions.canReadDepartments, canManage: workspace.permissions.canManageDepartments }} />
     </div>
   )
 }
@@ -349,16 +370,23 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
   }
   return scopes
 }
-function MemberPanel({ detail, onExpired }: { detail: TenantDetailData; onExpired: () => void }) {
+function MemberPanel({ detail, workspace, onExpired }: { detail: TenantDetailData; workspace: TenantWorkspace; onExpired: () => void }) {
   return (
     <MemberManagement scope={{ kind: 'platform', tenantId: detail.tenant.id }} visibleScopes={platformScopes(detail)}
       onExpired={onExpired} embedded permissions={{
-        canRead: detail.permissions.canReadMembers,
-        canManage: detail.permissions.canManageMembers,
-        canInvite: detail.permissions.canInviteMembers,
-        canRenew: detail.permissions.canRenewInvitations,
-        canChangeStatus: detail.permissions.canChangeMemberStatus,
-        canReplaceGrants: detail.permissions.canReplaceMemberGrants,
+        canRead: workspace.permissions.canReadMembers,
+        canManage: workspace.permissions.canManageMembers,
+        canInvite: hasAction(workspace.permissions, memberActions.create),
+        canRenew: hasAction(workspace.permissions, memberActions.invitation),
+        canChangeStatus: hasAction(workspace.permissions, memberActions.status),
+        canReplaceGrants: hasAction(workspace.permissions, memberActions.scope),
       }} />
+  )
+}
+function WorkspaceAccessState({ pending, error }: { pending: boolean; error: string }) {
+  return (
+    <section className="detail-section">
+      {pending ? <p role="status">正在加载当前租户权限</p> : <p className="permission-note" role="alert">{error || '无权限查看该租户的组织和成员。'}</p>}
+    </section>
   )
 }

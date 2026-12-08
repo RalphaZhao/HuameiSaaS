@@ -42,22 +42,8 @@ function membersDetail(): TenantDetail {
         expiresAt: '2026-12-15T12:00:00Z',
       },
     }],
-    permissions: {
-      canUpdate: true,
-      canChangeStatus: true,
-      canReadMembers: true,
-      canReadOrganizations: true,
-      canManageOrganizations: true,
-      canReadStores: true,
-      canManageStores: true,
-      canReadDepartments: true,
-      canManageDepartments: true,
-      canManageMembers: true,
-      canInviteMembers: true,
-      canRenewInvitations: true,
-      canChangeMemberStatus: true,
-      canReplaceMemberGrants: true,
-    },
+    permissions: { canUpdate: true, canChangeStatus: true, canReadMembers: true },
+
   }
 }
 
@@ -103,10 +89,29 @@ describe('TenantsPage 开通结果', () => {
         if (url === '/api/platform/tenants' && method === 'POST') {
           return response(201, { tenantId: 'tenant-1', memberId: 'member-1', invitationId: 'invitation-1' })
         }
+        if (url === '/api/platform/tenants/tenant-1/workspace') {
+          return response(200, {
+            account: { id: 'account-1', username: 'operator', displayName: '平台运营' },
+            tenant: { id: 'tenant-1', code: 'TENANT-001', name: '新开通租户', status: 'pending' },
+            permissions: {
+              actions: ['tenant.member.read', 'tenant.member.create'],
+              canReadOrganizations: true,
+              canManageOrganizations: true,
+              canReadStores: true,
+              canManageStores: true,
+              canReadDepartments: true,
+              canManageDepartments: true,
+              canReadMembers: true,
+              canManageMembers: true,
+            },
+            visibleScopes: [],
+          })
+        }
         if (url.startsWith('/api/platform/tenants/tenant-1/members?')) {
           return response(200, {
             items: [{
               id: 'member-1',
+              tenantId: 'tenant-1',
               username: 'admin',
               displayName: '首位管理员',
               contact: '13900000000',
@@ -114,10 +119,12 @@ describe('TenantsPage 开通结果', () => {
               version: 1,
               invitation: {
                 id: 'invitation-1',
-                deliveryStatus: 'pending_delivery',
+                status: 'pending_delivery',
                 expiresAt: '2026-12-15T12:00:00Z',
                 deliveredAt: null,
+                deliveryProvider: null,
               },
+              scopes: [],
             }],
             total: 1,
             page: 1,

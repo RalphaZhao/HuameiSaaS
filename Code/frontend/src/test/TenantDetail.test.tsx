@@ -30,22 +30,8 @@ function detail(version: number, legalName: string): TenantDetailData {
     stores: [],
     departments: [],
     members: [],
-    permissions: {
-      canUpdate: true,
-      canChangeStatus: false,
-      canReadMembers: true,
-      canReadOrganizations: true,
-      canManageOrganizations: false,
-      canReadStores: true,
-      canManageStores: false,
-      canReadDepartments: true,
-      canManageDepartments: false,
-      canManageMembers: false,
-      canInviteMembers: false,
-      canRenewInvitations: false,
-      canChangeMemberStatus: false,
-      canReplaceMemberGrants: false,
-    },
+    permissions: { canUpdate: true, canChangeStatus: false, canReadMembers: true },
+
   }
 }
 
@@ -122,6 +108,22 @@ describe('TenantDetail', () => {
     data.members = []
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(response(200, data))
+      .mockResolvedValueOnce(response(200, {
+        account: { id: 'account-1', username: 'operator', displayName: '平台运营' },
+        tenant: { id: 'tenant-1', code: 'TENANT-001', name: '测试租户', status: 'active' },
+        permissions: {
+          actions: [],
+          canReadOrganizations: true,
+          canManageOrganizations: false,
+          canReadStores: true,
+          canManageStores: false,
+          canReadDepartments: true,
+          canManageDepartments: false,
+          canReadMembers: false,
+          canManageMembers: false,
+        },
+        visibleScopes: [],
+      }))
     vi.stubGlobal('fetch', fetchMock)
 
     render(

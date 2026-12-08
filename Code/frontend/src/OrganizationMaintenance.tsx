@@ -62,8 +62,7 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
   const title = titles[kind]
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<EntityStatus | ''>('')
-  const [organizationId, setOrganizationId] = useState('')
-  const [filters, setFilters] = useState<EntityFilters>({ q: '', status: '', organizationId: '', page: 1, pageSize })
+  const [filters, setFilters] = useState<EntityFilters>({ q: '', status: '', page: 1, pageSize })
   const [result, setResult] = useState({ items: [] as EntityRecord[], total: 0, page: 1, pageSize })
   const [pending, setPending] = useState(permissions.canRead)
   const [error, setError] = useState('')
@@ -99,14 +98,13 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setFilters({ q: query.trim(), status, organizationId, page: 1, pageSize })
+    setFilters({ q: query.trim(), status, page: 1, pageSize })
   }
 
   function reset() {
     setQuery('')
     setStatus('')
-    setOrganizationId('')
-    setFilters({ q: '', status: '', organizationId: '', page: 1, pageSize })
+    setFilters({ q: '', status: '', page: 1, pageSize })
   }
 
   function openCreate() {
@@ -227,15 +225,12 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
       </div>
       <p className="form-hint">当前授权范围：{visibleScopes.length} 个。列表和写入均受机构范围约束。</p>
 
-      <form className="tenant-filters entity-filters" onSubmit={search}>
+      <form className="tenant-filters member-filters" onSubmit={search}>
         <label>搜索<input value={query} placeholder={`${title}编码或名称`} onChange={(event) => setQuery(event.target.value)} /></label>
         <label>状态<select value={status} onChange={(event) => setStatus(event.target.value as EntityStatus | '')}>
           <option value="">全部状态</option><option value="active">正常</option><option value="disabled">停用</option>
         </select></label>
-        <label>机构范围<select value={organizationId} onChange={(event) => setOrganizationId(event.target.value)}>
-          <option value="">全部可见机构</option>
-          {organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}
-        </select></label>
+
         <div className="filter-actions">
           <button className="primary-button" disabled={pending}>查询</button>
           <button type="button" className="quiet-button" disabled={pending} onClick={reset}>重置</button>
@@ -249,13 +244,14 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
       {!pending && !error && result.items.length === 0 && <p className="empty-inline">暂无符合条件的{title}。</p>}
       {!pending && !error && result.items.length > 0 && (
         <div className="tenant-table-wrap"><table className="tenant-table">
-          <thead><tr><th>{title}</th><th>编码</th><th>范围</th><th>状态</th><th>版本</th>{permissions.canManage && <th>操作</th>}</tr></thead>
+          <thead><tr><th>{title}</th><th>编码</th><th>范围</th><th>状态</th><th>生效状态</th><th>版本</th>{permissions.canManage && <th>操作</th>}</tr></thead>
           <tbody>{result.items.map((item) => (
             <tr key={item.id}>
               <td><strong>{item.name}</strong>{'address' in item && <div className="cell-subtitle">{item.address}</div>}</td>
               <td>{item.code}</td>
               <td>{entityScopeText(item, organizationNames, storeNames)}</td>
               <td>{entityStatusLabels[item.status]}</td>
+              <td>{entityStatusLabels[item.effectiveStatus]}</td>
               <td>{item.version}</td>
               {permissions.canManage && <td className="table-actions">
                 <button type="button" className="quiet-button" onClick={() => openEdit(item)}>编辑</button>

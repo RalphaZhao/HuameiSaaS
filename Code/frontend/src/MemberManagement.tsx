@@ -3,11 +3,10 @@ import {
   deliveryStatusLabels,
   memberApi,
   memberStatusLabels,
-  type GrantInput,
   type MemberDetail,
   type MemberFilters,
   type MemberPermissions,
-  type MemberScope,
+  type MemberScopeContext,
   type MemberStatus,
   type TeamMember,
 } from './members'
@@ -15,18 +14,17 @@ import {
   MemberDetailPanel,
   MemberFormFields,
   emptyMemberForm,
-  grantFromForm,
   newMemberForm,
+  scopeInputFromForm,
   type MemberFormState,
 } from './MemberActions'
 import { handleTenantError, isVersionConflict } from './tenants'
 import type { VisibleScope } from './workspace'
 
 const pageSize = 20
-const emptyForm = emptyMemberForm
 
 export function MemberManagement({ scope, permissions, visibleScopes, onExpired, embedded = false }: {
-  scope: MemberScope
+  scope: MemberScopeContext
   permissions: MemberPermissions
   visibleScopes: VisibleScope[]
   onExpired: () => void
@@ -51,9 +49,8 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   const [actionNotice, setActionNotice] = useState('')
   const [conflict, setConflict] = useState(false)
   const [statusReason, setStatusReason] = useState('')
-  const [grantReason, setGrantReason] = useState('')
   const [creating, setCreating] = useState(false)
-  const [form, setForm] = useState<MemberFormState>(emptyForm)
+  const [form, setForm] = useState<MemberFormState>(emptyMemberForm)
   const [formBusy, setFormBusy] = useState(false)
   const [formError, setFormError] = useState('')
 
@@ -108,14 +105,14 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     setConflict(false)
   }
 
-  function updateSelected(member: MemberDetail) {
+  function updateSelected(member: MemberDetail, notice: string) {
     setSelected(member)
     setProfile({ displayName: member.displayName, contact: member.contact })
-    setActionNotice('成员资料已更新。')
+    setActionNotice(notice)
     setRevision((value) => value + 1)
   }
 
-  async function refreshList() {
+  function refreshList() {
     setRevision((value) => value + 1)
     if (selected) setDetailRevision((value) => value + 1)
     clearActionState()
@@ -128,7 +125,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     clearActionState()
     try {
       const result = await memberApi.update(scope, selected.id, profile.displayName.trim(), profile.contact.trim(), selected.version)
-      updateSelected(result.member)
+      updateSelected(result, '成员资料已更新。')
     } catch (failure) {
       setConflict(isVersionConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -143,8 +140,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     clearActionState()
     try {
       const result = await memberApi.renewInvitation(scope, selected.id, selected.version)
-      updateSelected(result.member)
-      setActionNotice('邀请已续期，请关注投递状态。')
+      updateSelected(result.member, '邀请已续期，请关注投递状态。')
     } catch (failure) {
       setConflict(isVersionConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -166,9 +162,8 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     clearActionState()
     try {
       const result = await memberApi.changeStatus(scope, selected.id, selected.version, targetStatus, reason)
-      updateSelected(result.member)
       setStatusReason('')
-      setActionNotice(targetStatus === 'disabled' ? '成员已停用。' : '成员已恢复。')
+      updateSelected(result, targetStatus === 'disabled' ? '成员已停用。' : '成员已恢复。')
     } catch (failure) {
       setConflict(isVersionConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -177,25 +172,20 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     }
   }
 
-  async function replaceGrants(event: FormEvent<HTMLFormElement>) {
+  async function replaceScope(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selected || profileBusy) return
-    const grant = grantFromForm(form, visibleScopes)
-    const reason = grantReason.trim()
-    if (!grant || !form.roleCode.trim() || !reason) {
-      setActionError('请选择授权范围、填写角色和替换原因。')
+    const input = scopeInputFromForm(form, visibleScopes)
+    if (!input) {
+      setActionError('请选择授权范围并填写角色 ID。')
       return
     }
     setProfileBusy(true)
     clearActionState()
     try {
-      const result = await memberApi.replaceGrants(scope, selected.id, selected.version, reason, [{
-        ...grant,
-        roleCode: form.roleCode.trim(),
-      }])
-      updateSelected(result.member)
-      setGrantReason('')
-      setActionNotice('成员基础范围已替换。')
+      const result = await memberApi.replaceScope(scope, selected.id, selected.version, input.roleId,
+        input.organizationId, input.storeId, input.departmentId, input.validUntil)
+      updateSelected(result, '成员基础范围已替换。')
     } catch (failure) {
       setConflict(isVersionConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -207,9 +197,9 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   async function createMember(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (formBusy) return
-    const grant = grantFromForm(form, visibleScopes)
-    if (!grant || !form.roleCode.trim()) {
-      setFormError('请选择基础授权范围并填写角色。')
+    const input = scopeInputFromForm(form, visibleScopes)
+    if (!input) {
+      setFormError('请选择基础授权范围并填写角色 ID。')
       return
     }
     setFormBusy(true)
@@ -219,11 +209,14 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         username: form.username.trim(),
         displayName: form.displayName.trim(),
         contact: form.contact.trim(),
-        invitationNote: form.invitationNote.trim(),
-        grant: { ...grant, roleCode: form.roleCode.trim() },
-      })
+        roleId: input.roleId,
+        organizationId: input.organizationId,
+        storeId: input.storeId,
+        departmentId: input.departmentId,
+        validUntil: input.validUntil,
+      }, crypto.randomUUID())
       setCreating(false)
-      setForm(emptyForm)
+      setForm(emptyMemberForm)
       setSelected(result.member)
       setRevision((value) => value + 1)
       setActionNotice('成员已创建并生成邀请。')
@@ -275,9 +268,9 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         <tbody>{items.map((member) => <tr key={member.id}>
           <td><strong>{member.displayName}</strong><div className="cell-subtitle">{member.username}</div></td>
           <td>{member.contact || '—'}</td><td>{memberStatusLabels[member.status]}</td>
-          <td>{member.invitation ? deliveryStatusLabels[member.invitation.deliveryStatus] : '无邀请'}</td>
+          <td>{member.invitation ? deliveryStatusLabels[member.invitation.status] : '无邀请'}</td>
           <td><button type="button" className="quiet-button" onClick={() => {
-            setSelected({ ...member, grants: [] })
+            setSelected(member)
             setProfile({ displayName: member.displayName, contact: member.contact })
             clearActionState()
           }}>查看详情</button></td>
@@ -294,10 +287,9 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
       {selected && <MemberDetailPanel selected={selected} detailPending={detailPending} detailError={detailError}
         permissions={permissions} visibleScopes={visibleScopes} profile={profile} setProfile={setProfile}
         profileBusy={profileBusy} actionError={actionError} actionNotice={actionNotice} conflict={conflict}
-        statusReason={statusReason} setStatusReason={setStatusReason} grantReason={grantReason}
-        setGrantReason={setGrantReason} form={form} setForm={setForm} onRefresh={refreshList}
-        onClose={() => setSelected(undefined)} onProfile={saveProfile} onRenew={renewInvitation}
-        onChangeStatus={changeStatus} onReplaceGrants={replaceGrants} />}
+        statusReason={statusReason} setStatusReason={setStatusReason} form={form} setForm={setForm}
+        onRefresh={refreshList} onClose={() => setSelected(undefined)} onProfile={saveProfile}
+        onRenew={renewInvitation} onChangeStatus={changeStatus} onReplaceScope={replaceScope} />}
 
       {creating && <section className="detail-section entity-editor" aria-labelledby="create-member-heading">
         <h3 id="create-member-heading">创建并邀请成员</h3>

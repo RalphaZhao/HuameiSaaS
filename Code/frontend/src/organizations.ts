@@ -6,6 +6,8 @@ export type OrganizationKind = 'organizations' | 'stores' | 'departments'
 
 export interface Organization {
   id: string
+  tenantId: string
+  effectiveStatus: EntityStatus
   code: string
   name: string
   status: EntityStatus
@@ -55,7 +57,6 @@ export interface EntityList {
 export interface EntityFilters {
   q: string
   status: EntityStatus | ''
-  organizationId: string
   page: number
   pageSize: number
 }
@@ -63,10 +64,6 @@ export interface EntityFilters {
 export interface EntityScope {
   kind: 'tenant' | 'platform'
   tenantId?: string
-}
-
-interface EntityResponse {
-  item: EntityRecord
 }
 
 export const entityStatusLabels: Record<EntityStatus, string> = {
@@ -98,19 +95,18 @@ export const entityApi = {
     })
     if (filters.q) params.set('q', filters.q)
     if (filters.status) params.set('status', filters.status)
-    if (filters.organizationId) params.set('organizationId', filters.organizationId)
     return apiRequest<EntityList>(path + '?' + params.toString(), { signal })
   },
 
   create: (scope: EntityScope, kind: OrganizationKind, input: EntityInput) =>
-    write<EntityResponse>(basePath(scope, kind), 'POST', input),
+    write<EntityRecord>(basePath(scope, kind), 'POST', input),
 
   update: (scope: EntityScope, kind: OrganizationKind, id: string, input: EntityInput, version: number) =>
-    write<EntityResponse>(basePath(scope, kind) + '/' + encodeURIComponent(id), 'PATCH', { ...input, version }),
+    write<EntityRecord>(basePath(scope, kind) + '/' + encodeURIComponent(id), 'PATCH', { ...input, version }),
 
   changeStatus: (scope: EntityScope, kind: OrganizationKind, id: string, version: number,
     status: EntityStatus, reason: string) =>
-    write<EntityResponse>(basePath(scope, kind) + '/' + encodeURIComponent(id) + '/status', 'POST', {
+    write<EntityRecord>(basePath(scope, kind) + '/' + encodeURIComponent(id) + '/status', 'POST', {
       version,
       status,
       reason,

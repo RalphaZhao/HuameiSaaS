@@ -160,5 +160,5 @@ const actionLabels: Record<string, string> = {
 }
 
 export function permissionLabels(permissions: WorkspacePermissions): string[] {
-  return permissions.actions.map((action) => actionLabels[action] ?? action)
+  return Array.from(new Set(permissions.actions.map((action) => actionLabels[action] ?? '其他授权')))
 }
