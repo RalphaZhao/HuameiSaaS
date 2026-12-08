@@ -108,7 +108,10 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "startsAt": current_start.isoformat(), "endsAt": current_end.isoformat(), "basis": "首份追加",
         }
         missing_key = await self.platform.post(url, json=append_body)
-        self.assertEqual((missing_key.status_code, missing_key.json()["code"]), (422, "VALIDATION_ERROR"))
+        self.assertEqual(
+            (missing_key.status_code, missing_key.json()["code"]),
+            (428, "IDEMPOTENCY_REQUIRED"),
+        )
         appended = await self.platform.post(url, json=append_body, headers={"Idempotency-Key": key})
         self.assertEqual(appended.status_code, 200, appended.text)
         self.assertEqual(appended.json()["grantRevision"], 1)
@@ -119,6 +122,18 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             **append_body, "basis": "同键不同正文",
         }, headers={"Idempotency-Key": key})
         self.assertEqual((changed.status_code, changed.json()["code"]), (409, "IDEMPOTENCY_CONFLICT"))
+        other_member, _ = await self.create_active_member(
+            "idempotency-other-" + secrets.token_hex(4), scope_type="organization",
+        )
+        other_url = f"/platform/tenants/{self.tenant_id}/members/{other_member}/grants"
+        other_bundle = (await self.platform.get(other_url)).json()
+        other_resource = await self.platform.post(other_url, json={
+            **append_body, "grantRevision": other_bundle["grantRevision"],
+        }, headers={"Idempotency-Key": key})
+        self.assertEqual(
+            (other_resource.status_code, other_resource.json()["code"]),
+            (409, "IDEMPOTENCY_CONFLICT"),
+        )
         future = {
             "grantRevision": 1, "roleId": self.role_id, "scopeType": "store",
             "organizationId": self.organization_id, "storeId": self.store_id, "departmentId": None,
@@ -165,12 +180,26 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
         self.assertEqual(replacement.json()["grantRevision"], 4)
         self.assertTrue(any(item["status"] == "revoked" for item in replacement.json()["grants"]))
         planned = next(item for item in replacement.json()["grants"] if item["basis"] == "计划机构授权")
+        revoke_key = str(uuid4())
         revoked = await self.platform.post(f'{url}/{planned["id"]}/revoke', json={
             "grantRevision": 4, "reason": "计划取消",
-        }, headers={"Idempotency-Key": str(uuid4())})
+        }, headers={"Idempotency-Key": revoke_key})
         self.assertEqual(revoked.status_code, 200, revoked.text)
         self.assertEqual(next(item["status"] for item in revoked.json()["grants"]
                              if item["id"] == planned["id"]), "revoked")
+        retained_admin = next(
+            item for item in revoked.json()["grants"]
+            if item["scopeType"] == "tenant" and item["status"] == "effective"
+        )
+        other_grant_same_key = await self.platform.post(
+            f'{url}/{retained_admin["id"]}/revoke', json={
+                "grantRevision": revoked.json()["grantRevision"], "reason": "同键不同授权",
+            }, headers={"Idempotency-Key": revoke_key},
+        )
+        self.assertEqual(
+            (other_grant_same_key.status_code, other_grant_same_key.json()["code"]),
+            (409, "IDEMPOTENCY_CONFLICT"),
+        )
 
         detail = await self.platform.get(f"/platform/tenants/{self.tenant_id}/members/{self.tenant_member_id}")
         self.assertEqual(detail.status_code, 200, detail.text)

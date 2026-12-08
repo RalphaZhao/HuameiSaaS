@@ -78,7 +78,6 @@ class MemberGrantService:
     ) -> tuple[GrantBundle, bool]:
         actor = None
         operation = "tenant.member.grant.revoke" if grant_id else "tenant.member.grant.revoke_all"
-        digest = _digest({"grantId": grant_id, **data.model_dump(mode="json", by_alias=True)})
         try:
             with self._database.transaction() as connection:
                 actor = self._actor(connection, token, tenant_id, platform)
@@ -86,6 +85,10 @@ class MemberGrantService:
                 if not idempotency_key:
                     raise AccessError(428, "IDEMPOTENCY_REQUIRED", "写操作必须提供 Idempotency-Key")
                 tenant_id = actor.tenant_id if not platform else tenant_id
+                digest = _request_digest(
+                    tenant_id, member_id, operation, data.model_dump(mode="json", by_alias=True),
+                    grant_id=grant_id,
+                )
                 repository = MemberGrantRepository(connection)
                 tenant = repository.lock_tenant(tenant_id)
                 if tenant is None:
@@ -143,7 +146,6 @@ class MemberGrantService:
         data: GrantAppendRequest | GrantReplaceRequest, *, append: bool,
     ) -> tuple[GrantBundle, bool]:
         actor = None
-        digest = _digest(data.model_dump(mode="json", by_alias=True))
         try:
             with self._database.transaction() as connection:
                 actor = self._actor(connection, token, tenant_id, platform)
@@ -151,6 +153,9 @@ class MemberGrantService:
                 if not idempotency_key:
                     raise AccessError(428, "IDEMPOTENCY_REQUIRED", "写操作必须提供 Idempotency-Key")
                 tenant_id = actor.tenant_id if not platform else tenant_id
+                digest = _request_digest(
+                    tenant_id, member_id, operation, data.model_dump(mode="json", by_alias=True),
+                )
                 repository = MemberGrantRepository(connection)
                 tenant = repository.lock_tenant(tenant_id)
                 if tenant is None:
@@ -393,7 +398,13 @@ class MemberGrantService:
         )
 
 
-def _digest(value: dict) -> bytes:
+def _request_digest(
+    tenant_id: str, member_id: str, operation: str, body: dict,
+    *, grant_id: str | None = None,
+) -> bytes:
     return hashlib.sha256(
-        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps({
+            "tenantId": tenant_id, "memberId": member_id, "operation": operation,
+            "grantId": grant_id, "body": body,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).digest()

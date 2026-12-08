@@ -270,11 +270,23 @@ class OrganizationService:
                 require_action(actor, TENANT_STORE_MANAGE)
                 repository = TenantOperationsRepository(connection)
                 row = repository.find_store(tenant_id, store_id, for_update=True)
-                if row is None or not scope_allows_store(actor, row["organization_id"], store_id):
+                if row is None or not scope_allows_store_manage(
+                    actor, row["organization_id"], store_id,
+                ):
                     raise _not_found()
-                organization = repository.find_organization(tenant_id, str(data.organization_id))
-                if organization is None or not scope_allows_organization_manage(actor, str(data.organization_id)):
+                target_organization_id = str(data.organization_id)
+                organization = repository.find_organization(tenant_id, target_organization_id)
+                if organization is None:
                     raise _not_found()
+                same_organization = target_organization_id == row["organization_id"]
+                if same_organization:
+                    if not scope_allows_store_manage(actor, row["organization_id"], store_id):
+                        raise _not_found()
+                else:
+                    if not scope_allows_organization_manage(actor, row["organization_id"]):
+                        raise _not_found()
+                    if not scope_allows_organization_manage(actor, target_organization_id):
+                        raise _not_found()
                 before = _store_data(row, connection, tenant_id)
                 if row["version"] != data.version:
                     raise AccessError(409, "VERSION_CONFLICT", "门店资料已被更新")

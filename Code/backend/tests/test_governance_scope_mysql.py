@@ -97,6 +97,53 @@ class GovernanceScopeMySQLTests(GovernanceMySQLBase):
             "code": "LEGAL-DEPT-" + secrets.token_hex(3), "name": "合法部门", "scope": "store",
         })
         self.assertEqual(legal_department.status_code, 201, legal_department.text)
+        second_store = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/stores", json={
+                "organizationId": self.organization_id,
+                "code": "OTHER-STORE-" + secrets.token_hex(3), "name": "其他门店",
+                "address": "其他地址", "confirmedBy": "王五",
+            },
+        )
+        self.assertEqual(second_store.status_code, 201, second_store.text)
+        first_store_view = (await client.get(
+            f"/platform/tenants/{self.tenant_id}/stores/{self.store_id}",
+        )).json()
+        same_store = await client.patch(
+            f"/platform/tenants/{self.tenant_id}/stores/{self.store_id}", json={
+                "version": first_store_view["version"], "organizationId": self.organization_id,
+                "code": first_store_view["code"], "name": "本店合法更新",
+                "address": first_store_view["address"], "confirmedBy": first_store_view["confirmedBy"],
+            },
+        )
+        self.assertEqual(same_store.status_code, 200, same_store.text)
+        other_store_view = (await self.platform.get(
+            f'/platform/tenants/{self.tenant_id}/stores/{second_store.json()["id"]}',
+        )).json()
+        denied_other_store = await client.patch(
+            f'/platform/tenants/{self.tenant_id}/stores/{second_store.json()["id"]}', json={
+                "version": other_store_view["version"], "organizationId": self.organization_id,
+                "code": other_store_view["code"], "name": "越权其他门店",
+                "address": other_store_view["address"], "confirmedBy": other_store_view["confirmedBy"],
+            },
+        )
+        self.assertEqual(
+            (denied_other_store.status_code, denied_other_store.json()["code"]),
+            (404, "RESOURCE_NOT_FOUND"),
+        )
+        second_org = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/organizations", json={
+                "code": "OTHER-ORG-" + secrets.token_hex(3), "name": "其他机构",
+            },
+        )
+        self.assertEqual(second_org.status_code, 201, second_org.text)
+        migrate_store = await client.patch(
+            f"/platform/tenants/{self.tenant_id}/stores/{self.store_id}", json={
+                "version": same_store.json()["version"], "organizationId": second_org.json()["id"],
+                "code": same_store.json()["code"], "name": "越权迁移机构",
+                "address": same_store.json()["address"], "confirmedBy": same_store.json()["confirmedBy"],
+            },
+        )
+        self.assertEqual((migrate_store.status_code, migrate_store.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
 
         tenant_role = await self._create_tenant_role(
             self.tenant_id, "member-reader-" + secrets.token_hex(4), ["tenant.member.read"],
@@ -181,6 +228,32 @@ class GovernanceScopeMySQLTests(GovernanceMySQLBase):
         self.assertEqual((forbidden.status_code, forbidden.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
         role_detail = await reader.get(f'/access/roles/{second_role["id"]}')
         self.assertEqual((role_detail.status_code, role_detail.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+
+        global_role_id = "20000000-0000-4000-8000-000000000001"
+        for path in (
+            f"/access/roles/{global_role_id}",
+            f"/access/roles/{global_role_id}/versions",
+            f"/access/roles/{global_role_id}/members",
+        ):
+            response = await reader.get(path)
+            self.assertEqual((response.status_code, response.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        global_status = await reader.post(f"/access/roles/{global_role_id}/status", json={
+            "version": 1, "status": "disabled", "reason": "跨 surface",
+        })
+        self.assertEqual((global_status.status_code, global_status.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        global_update = await reader.patch(f"/platform/roles/{global_role_id}", json={
+            "code": "platform_admin", "name": "越权修改", "description": "",
+            "surface": "platform", "tenantId": None, "actionCodes": ["platform.tenant.read"],
+            "version": 1, "previewToken": "invalid-preview-token",
+        })
+        self.assertEqual((global_update.status_code, global_update.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        tenant_global_detail = await self.tenant.get(f"/tenant/roles/{global_role_id}")
+        self.assertEqual(
+            (tenant_global_detail.status_code, tenant_global_detail.json()["code"]),
+            (404, "RESOURCE_NOT_FOUND"),
+        )
+        global_admin_tenant_role = await self.platform.get(f'/access/roles/{first_role["id"]}')
+        self.assertEqual(global_admin_tenant_role.status_code, 200, global_admin_tenant_role.text)
 
         actions = await self.tenant.get("/tenant/actions")
         self.assertEqual(actions.status_code, 200, actions.text)

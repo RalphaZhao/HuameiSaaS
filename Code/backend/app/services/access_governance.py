@@ -96,13 +96,12 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> Role:
         with self._database.transaction() as connection:
-            surface = "tenant"
-            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
+            identity = self._authenticate(connection, platform_token, tenant_token)
             repository = AccessGovernanceRepository(connection)
-            row = repository.find_role(role_id, now)
+            row = repository.find_role(role_id, identity[4])
             if row is None:
                 raise _not_found()
-            self._require_access(connection, actor, row, ROLE_READ, now)
+            actor, now = self._actor_for_role(connection, identity, row, ROLE_READ)
             if row["tenant_id"]:
                 row["affected_member_count"] = self._affected_count(
                     connection, actor, row["tenant_id"], role_id, now,
@@ -116,16 +115,15 @@ class AccessGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                actor, now = self._actor(
-                    connection, data.surface, platform_token, tenant_token, ROLE_MANAGE,
-                )
+                identity = self._authenticate(connection, platform_token, tenant_token)
                 repository = AccessGovernanceRepository(connection)
-                role = repository.find_role(role_id, now, for_update=True) if role_id else None
+                role = repository.find_role(role_id, identity[4], for_update=True) if role_id else None
                 if role_id and role is None:
                     raise _not_found()
                 if role:
-                    self._require_access(connection, actor, role, ROLE_MANAGE, now)
-                    if role["surface"] != data.surface:
+                    actor, now = self._actor_for_role(connection, identity, role, ROLE_MANAGE)
+                    requested_tenant = str(data.tenant_id) if data.tenant_id else None
+                    if role["surface"] != data.surface or role["tenant_id"] != requested_tenant:
                         raise _not_found()
                     if role["version"] != data.version:
                         raise AccessError(409, "VERSION_CONFLICT", "角色版本已变化，请重新预览")
@@ -134,6 +132,9 @@ class AccessGovernanceService:
                     ) if role["tenant_id"] else role["affected_member_count"]
                     current_codes = set(role["action_codes"])
                 else:
+                    actor, now = self._actor(
+                        connection, data.surface, platform_token, tenant_token, ROLE_MANAGE,
+                    )
                     if data.role_id is not None or data.version != 0:
                         raise AccessError(428, "PREVIEW_REQUIRED", "请基于新建角色草稿生成预览")
                     tenant_id = str(data.tenant_id) if data.tenant_id else None
@@ -180,19 +181,25 @@ class AccessGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                actor, now = self._actor(
-                    connection, data.surface, platform_token, tenant_token, ROLE_MANAGE,
-                )
-                if not data.preview_token:
-                    raise AccessError(428, "PREVIEW_REQUIRED", "保存前必须生成并确认角色差异预览")
+                identity = self._authenticate(connection, platform_token, tenant_token)
                 repository = AccessGovernanceRepository(connection)
-                preview = repository.find_preview(_digest(data.preview_token), for_update=True)
-                self._validate_preview(preview, role_id, actor, data, now)
-                role = repository.find_role(role_id, now, for_update=True) if role_id else None
+                role = repository.find_role(role_id, identity[4], for_update=True) if role_id else None
                 if role_id and role is None:
                     raise _not_found()
                 if role:
-                    self._require_access(connection, actor, role, ROLE_MANAGE, now)
+                    actor, now = self._actor_for_role(connection, identity, role, ROLE_MANAGE)
+                    requested_tenant = str(data.tenant_id) if data.tenant_id else None
+                    if role["surface"] != data.surface or role["tenant_id"] != requested_tenant:
+                        raise _not_found()
+                else:
+                    actor, now = self._actor(
+                        connection, data.surface, platform_token, tenant_token, ROLE_MANAGE,
+                    )
+                if not data.preview_token:
+                    raise AccessError(428, "PREVIEW_REQUIRED", "保存前必须生成并确认角色差异预览")
+                preview = repository.find_preview(_digest(data.preview_token), for_update=True)
+                self._validate_preview(preview, role_id, actor, data, now)
+                if role:
                     if role["version"] != data.version:
                         raise AccessError(409, "VERSION_CONFLICT", "角色版本已变化")
                     role_type = role["role_type"]
@@ -268,15 +275,12 @@ class AccessGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                surface = "tenant"
-                actor, now = self._actor(
-                    connection, surface, platform_token, tenant_token, ROLE_MANAGE,
-                )
+                identity = self._authenticate(connection, platform_token, tenant_token)
                 repository = AccessGovernanceRepository(connection)
-                role = repository.find_role(role_id, now, for_update=True)
+                role = repository.find_role(role_id, identity[4], for_update=True)
                 if role is None:
                     raise _not_found()
-                self._require_access(connection, actor, role, ROLE_MANAGE, now)
+                actor, now = self._actor_for_role(connection, identity, role, ROLE_MANAGE)
                 if _built_in(role):
                     raise AccessError(409, "BUILT_IN_ROLE_PROTECTED", "内置角色不能通过此接口停用")
                 if role["version"] != data.version:
@@ -309,13 +313,12 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleVersionList:
         with self._database.transaction() as connection:
-            surface = "tenant"
-            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
+            identity = self._authenticate(connection, platform_token, tenant_token)
             repository = AccessGovernanceRepository(connection)
-            role = repository.find_role(role_id, now)
+            role = repository.find_role(role_id, identity[4])
             if role is None:
                 raise _not_found()
-            self._require_access(connection, actor, role, ROLE_READ, now)
+            actor, now = self._actor_for_role(connection, identity, role, ROLE_READ)
             items = [
                 RoleVersion(
                     role_id=row["role_id"], version=row["version"], surface=row["surface"],
@@ -331,13 +334,12 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleMemberList:
         with self._database.transaction() as connection:
-            surface = "tenant"
-            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
+            identity = self._authenticate(connection, platform_token, tenant_token)
             repository = AccessGovernanceRepository(connection)
-            role = repository.find_role(role_id, now)
+            role = repository.find_role(role_id, identity[4])
             if role is None:
                 raise _not_found()
-            self._require_access(connection, actor, role, ROLE_READ, now)
+            actor, now = self._actor_for_role(connection, identity, role, ROLE_READ)
             if role["role_type"] == "tenant":
                 rows = self._tenant_role_members(
                     connection, actor, role["tenant_id"], role_id, now,
@@ -345,6 +347,58 @@ class AccessGovernanceService:
             else:
                 rows = repository.role_members("platform", None, role_id, now)
             return RoleMemberList(items=[RoleMember(**row) for row in rows])
+
+    def _authenticate(
+        self, connection, platform_token: str | None, tenant_token: str | None,
+    ) -> tuple[str, dict | None, object | None, str, datetime]:
+        if platform_token:
+            account, session_id, now = AuthService.require_session(
+                AuthRepository(connection), platform_token,
+            )
+            return "platform", account, None, session_id, now
+        if tenant_token:
+            context = TenantAuthService.require_session(TenantAuthRepository(connection), tenant_token)
+            return "tenant", None, context, context.session_id or "", now_utc()
+        raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+
+    def _actor_for_role(
+        self, connection, identity, role: dict, action: str,
+    ) -> tuple[GovernanceActor, datetime]:
+        actor_type, account, context, session_id, now = identity
+        if role["role_type"] == "platform":
+            if actor_type != "platform":
+                raise _not_found()
+            actions = frozenset(PermissionRepository(connection).global_actions(account["id"], now))
+            if action not in actions:
+                raise _not_found()
+            return GovernanceActor(
+                "platform", account["id"], None, None, session_id, actions, account["display_name"],
+            ), now
+        tenant_id = role["tenant_id"]
+        if actor_type == "tenant":
+            if context.tenant_id != tenant_id or action not in context.actions:
+                raise _not_found()
+            return GovernanceActor(
+                "tenant", None, context.member_id, context.tenant_id, session_id,
+                context.actions, context.display_name, context.scopes,
+            ), now
+        permissions = PermissionRepository(connection)
+        actions = frozenset(permissions.tenant_actions(account["id"], tenant_id, now))
+        if action not in actions:
+            raise _not_found()
+        scopes = tuple(
+            VisibleScope(
+                scope_type=row["scope_type"], organization_id=row["scope_organization_id"],
+                store_id=row["scope_store_id"], department_id=row["scope_department_id"],
+            )
+            for row in permissions.tenant_scopes(account["id"], tenant_id, now)
+        )
+        if not scopes:
+            raise _not_found()
+        return GovernanceActor(
+            "platform", account["id"], None, None, session_id, actions,
+            account["display_name"], scopes,
+        ), now
 
     def _actor(
         self, connection, surface: str, platform_token: str | None, tenant_token: str | None,

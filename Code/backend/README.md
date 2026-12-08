@@ -113,4 +113,4 @@ $env:HUAMEI_TEST_MYSQL_URL = "mysql://测试用户:测试密码@127.0.0.1:3306/�
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖 001-007 迁移与重跑、双 Cookie、租户登录限流、邀请摘要与并发重放、过期和撤销、两租户与两机构隔离、组织父子链、effectiveStatus、成员幂等、版本冲突、最后管理员保护、范围扩张防护、成员停用撤会话及成功/失败审计。
+未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖 001-011 迁移与重跑、双 Cookie、租户登录限流、邀请摘要与并发重放、过期和撤销、两租户与两机构隔离、组织父子链、effectiveStatus、成员幂等、版本冲突、最后管理员保护、范围扩张防护、平台绑定范围、角色 surface 隔离、授权资源级幂等、成员停用撤会话及成功/失败审计。
