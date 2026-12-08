@@ -1,12 +1,22 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, auth, authError, type Session } from './auth'
 
+export interface SessionApi {
+  sessions: (signal?: AbortSignal) => Promise<{ items: Session[] }>
+  revoke: (id: string, reason: string) => Promise<void>
+}
+
+const platformSessionApi: SessionApi = { sessions: auth.sessions, revoke: auth.revoke }
+
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 function date(value: string) {
   return <time dateTime={value}>{dateFormat.format(new Date(value))}</time>
 }
 
-export function SessionsPage({ onExpired }: { onExpired: () => void }) {
+export function SessionsPage({ onExpired, api = platformSessionApi }: {
+  onExpired: () => void
+  api?: SessionApi
+}) {
   const [sessions, setSessions] = useState<Session[]>([])
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
@@ -18,7 +28,7 @@ export function SessionsPage({ onExpired }: { onExpired: () => void }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    auth.sessions(controller.signal).then(({ items }) => setSessions(items)).catch((failure: unknown) => {
+    api.sessions(controller.signal).then(({ items }) => setSessions(items)).catch((failure: unknown) => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && failure.status === 401) onExpired()
       else setError(authError(failure))
@@ -26,7 +36,7 @@ export function SessionsPage({ onExpired }: { onExpired: () => void }) {
       if (!controller.signal.aborted) setPending(false)
     })
     return () => controller.abort()
-  }, [revision, onExpired])
+  }, [api, onExpired, revision])
 
   async function revoke(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -39,7 +49,7 @@ export function SessionsPage({ onExpired }: { onExpired: () => void }) {
     setBusy(true)
     setError('')
     try {
-      await auth.revoke(selected.id, submittedReason)
+      await api.revoke(selected.id, submittedReason)
       if (selected.current) {
         onExpired()
         return

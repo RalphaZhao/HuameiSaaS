@@ -1,31 +1,50 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
-import { LoginPage } from './LoginPage'
-import { SessionsPage } from './SessionsPage'
-import { Sidebar } from './Sidebar'
+import { LoginPage, type LoginEntry } from './LoginPage'
+import { SessionsPage, type SessionApi } from './SessionsPage'
 import { TenantsPage } from './TenantsPage'
+import { WorkspaceShell } from './WorkspaceShell'
+import { accessError, tenantAuth } from './access'
 import { ApiError, auth, authError, type Account } from './auth'
-import { groups, homePage, pages, type Page } from './pages'
+import { groups as platformGroups, homePage as platformHome, pages as platformPages, type Page } from './pages'
+import { tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
 
-const storageKey = 'huamei.admin.tabs'
+type WorkspaceSession =
+  | { kind: 'platform'; account: Account }
+  | { kind: 'tenant'; account: Account }
 
-function readTabs(): Page[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
-    if (Array.isArray(saved)) {
-      return Array.from(new Set(saved)).flatMap((path) => pages.filter((page) => page.path === path))
-    }
-  } catch {
-    // The layout still works if storage is unavailable.
-  }
-  return []
+interface LoginState {
+  from?: unknown
+  search?: unknown
+}
+
+const tenantSessionApi: SessionApi = {
+  sessions: tenantAuth.sessions,
+  revoke: tenantAuth.revoke,
+}
+
+function loginEntry(pathname: string): LoginEntry | undefined {
+  if (pathname === '/login' || pathname === '/login/platform') return 'platform'
+  if (pathname === '/login/tenant') return 'tenant'
+  return undefined
+}
+
+function loginDestination(entry: LoginEntry, state: unknown): string {
+  const value = state as LoginState | null
+  const from = typeof value?.from === 'string' ? value.from : ''
+  const search = typeof value?.search === 'string' ? value.search : ''
+  if (entry === 'platform' && platformPages.some((page) => page.path === from)) return from + search
+  if (entry === 'tenant' && from.startsWith('/tenant/')) return from + search
+  return entry === 'platform' ? platformHome.path : tenantHomePage.path
 }
 
 export function App() {
-  const { pathname, search } = useLocation()
+  const location = useLocation()
+  const { pathname, search } = location
   const navigate = useNavigate()
-  const [account, setAccount] = useState<Account>()
+  const [session, setSession] = useState<WorkspaceSession>()
   const [checking, setChecking] = useState(true)
   const [attempt, setAttempt] = useState(0)
   const [checkError, setCheckError] = useState('')
@@ -33,137 +52,213 @@ export function App() {
 
   useEffect(() => {
     const controller = new AbortController()
-    auth.me(controller.signal).then(({ account }) => setAccount(account)).catch((failure: unknown) => {
+    setChecking(true)
+    setCheckError('')
+    auth.me(controller.signal).then(({ account }) => {
+      setSession({ kind: 'platform', account })
+    }).catch((platformFailure: unknown) => {
       if (controller.signal.aborted) return
-      if (!(failure instanceof ApiError && failure.status === 401)) setCheckError(authError(failure))
+      if (!(platformFailure instanceof ApiError && platformFailure.status === 401)) {
+        setCheckError(authError(platformFailure))
+        return
+      }
+      tenantAuth.me(controller.signal).then(({ account }) => {
+        setSession({ kind: 'tenant', account })
+      }).catch((tenantFailure: unknown) => {
+        if (controller.signal.aborted) return
+        if (tenantFailure instanceof ApiError && tenantFailure.status === 401) setSession(undefined)
+        else setCheckError(accessError(tenantFailure))
+      })
     }).finally(() => {
       if (!controller.signal.aborted) setChecking(false)
     })
     return () => controller.abort()
   }, [attempt])
 
-  const onExpired = useCallback(() => {
-    setAccount(undefined)
-    setNotice('会话已结束，请重新登录。')
+  const onExpired = useCallback((kind: 'platform' | 'tenant' = 'platform') => {
+    setSession(undefined)
+    setNotice(kind === 'tenant' ? '租户会话已结束，请重新登录。' : '平台会话已结束，请重新登录。')
   }, [])
 
-  if (checking || checkError) return (
-    <main className="auth-screen">
-      <section className="panel auth-panel">
-        <p role={checkError ? 'alert' : 'status'}>{checkError || '正在检查登录状态'}</p>
-        {checkError && <button className="quiet-button" onClick={() => {
-          setChecking(true)
-          setCheckError('')
-          setAttempt((value) => value + 1)
-        }}>重试</button>}
-      </section>
-    </main>
-  )
-  if (!account && pathname !== '/login') return <Navigate to="/login" replace state={{ from: pathname, search }} />
-  if (!account) return <LoginPage notice={notice} onLogin={(nextAccount) => {
+  function loggedIn(entry: LoginEntry, account: Account) {
+    const destination = loginDestination(entry, location.state)
+    setSession({ kind: entry, account })
     setNotice('')
-    setAccount(nextAccount)
-  }} />
-  if (pathname === '/login') return <PostLoginRedirect />
-  return <AdminShell account={account} onExpired={onExpired} onLogout={() => {
-    setAccount(undefined)
-    setNotice('')
-    navigate('/login', { replace: true })
-  }} />
-}
-
-function PostLoginRedirect() {
-  const { state } = useLocation()
-  const target = pages.find(({ path }) => path === state?.from)
-  return <Navigate to={{ pathname: (target ?? homePage).path, search: target && typeof state?.search === 'string' ? state.search : '' }} replace />
-}
-
-function AdminShell({ account, onExpired, onLogout }: {
-  account: Account; onExpired: () => void; onLogout: () => void
-}) {
-  const { pathname } = useLocation()
-  const navigate = useNavigate()
-  const current = pages.find(({ path }) => path === pathname)
-  const [tabs, setTabs] = useState(readTabs)
-  const [logoutPending, setLogoutPending] = useState(false)
-  const [logoutError, setLogoutError] = useState('')
-
-  useEffect(() => {
-    if (current) setTabs((previous) => previous.includes(current) ? previous : [...previous, current])
-  }, [current])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(tabs.map(({ path }) => path)))
-    } catch {
-      // Navigation remains available when storage is blocked.
-    }
-  }, [tabs])
-
-  if (!current) return <Navigate to={homePage.path} replace />
-
-  const openTabs = tabs.includes(current) ? tabs : [...tabs, current]
-  const group = groups.find(({ pages }) => pages.some(({ path }) => path === current.path))
-
-  function closeTab(page: Page, index: number) {
-    if (openTabs.length === 1) return
-    if (page === current) navigate((openTabs[index + 1] ?? openTabs[index - 1]).path)
-    setTabs(openTabs.filter((tab) => tab !== page))
+    navigate(destination, { replace: true })
   }
 
-  async function logout() {
-    setLogoutPending(true)
-    setLogoutError('')
-    try {
-      await auth.logout()
-      onLogout()
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 401) onExpired()
-      else setLogoutError(authError(failure))
-    } finally {
-      setLogoutPending(false)
+  function loggedOut(kind: 'platform' | 'tenant') {
+    setSession(undefined)
+    setNotice('')
+    navigate(kind === 'tenant' ? '/login/tenant' : '/login/platform', { replace: true })
+  }
+
+  if (pathname === '/activate') return <ActivationPage />
+
+  if (checking || checkError) {
+    return (
+      <main className="auth-screen">
+        <section className="panel auth-panel">
+          <p role={checkError ? 'alert' : 'status'}>{checkError || '正在检查登录状态'}</p>
+          {checkError && <button className="quiet-button" onClick={() => {
+            setAttempt((value) => value + 1)
+          }}>重试</button>}
+        </section>
+      </main>
+    )
+  }
+
+  const entry = loginEntry(pathname)
+  if (!session) {
+    if (entry) {
+      return <LoginPage entry={entry} notice={notice} onLogin={(account) => loggedIn(entry, account)} />
     }
+    const targetEntry: LoginEntry = pathname.startsWith('/tenant') ? 'tenant' : 'platform'
+    return <Navigate to={`/login/${targetEntry}`} replace state={{ from: pathname, search }} />
+  }
+
+  if (entry) return <Navigate to={session.kind === 'platform' ? platformHome.path : tenantHomePage.path} replace />
+
+  if (session.kind === 'platform') {
+    if (pathname === '/overview') return <Navigate to={platformHome.path} replace />
+    return (
+      <PlatformWorkspace account={session.account} onExpired={() => onExpired('platform')}
+        onLoggedOut={() => loggedOut('platform')} />
+    )
+  }
+
+  if (!pathname.startsWith('/tenant/')) return <Navigate to={tenantHomePage.path} replace />
+  return (
+    <TenantWorkspace account={session.account} onExpired={() => onExpired('tenant')}
+      onLoggedOut={() => loggedOut('tenant')} />
+  )
+}
+
+function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
+  account: Account
+  onExpired: () => void
+  onLoggedOut: () => void
+}) {
+  const { pathname } = useLocation()
+  const current = platformPages.find((page) => page.path === pathname)
+  if (!current) return <Navigate to={platformHome.path} replace />
+
+  async function logout() {
+    await auth.logout()
+    onLoggedOut()
   }
 
   return (
-    <div className="shell flex min-h-screen">
-      <Sidebar page={current} />
-      <div className="main-area flex min-w-0 flex-1 flex-col">
-        <header className="header flex items-center justify-between gap-3">
-          <nav aria-label="面包屑">{group?.name} <span aria-hidden="true"> / </span> <strong>{current.title}</strong></nav>
-          <details className="user-menu">
-            <summary>{account.displayName}</summary>
-            <div>
-              <p>{account.username}</p>
-              <button className="quiet-button" disabled={logoutPending} onClick={logout}>退出登录</button>
-              {logoutError && <p className="auth-error" role="alert">{logoutError}</p>}
-            </div>
-          </details>
-        </header>
-        <nav className="tab-bar flex flex-wrap items-center gap-2" aria-label="已打开页面">
-          {openTabs.map((tab, index) => (
-            <div className={`tab ${tab === current ? 'current' : ''}`} key={tab.name}>
-              <Link to={tab.path} aria-current={tab === current ? 'page' : undefined}>{tab.title}</Link>
-              <button disabled={openTabs.length === 1} aria-label={`关闭${tab.title}`}
-                onClick={() => closeTab(tab, index)}>×</button>
-            </div>
-          ))}
-          <button className="quiet-button" disabled={openTabs.length === 1}
-            onClick={() => setTabs([current])}>关闭其他标签</button>
-        </nav>
-        <main className="content">
-          <h1>{current.title}</h1>
-          {current.name === 'health' && <HealthPanel />}
-          {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
-          {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
-          {current.name === 'overview' && (
-            <section className="panel" aria-labelledby="overview-title">
-              <h2 id="overview-title">管理后台</h2>
-              <Link className="primary-button inline-block" to="/health">查看服务健康</Link>
-            </section>
-          )}
-        </main>
+    <WorkspaceShell account={account} groups={platformGroups} current={current} storageKey="huamei.platform.tabs"
+      brand="华美 SaaS 平台" onExpired={onExpired} onLogout={logout}>
+      {current.name === 'health' && <HealthPanel />}
+      {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
+      {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
+      {current.name === 'platform-overview' && (
+        <PlatformOverview account={account} />
+      )}
+    </WorkspaceShell>
+  )
+}
+
+function PlatformOverview({ account }: { account: Account }) {
+  return (
+    <section className="panel overview-panel" aria-labelledby="platform-overview-heading">
+      <p className="eyebrow">平台管理范围</p>
+      <h2 id="platform-overview-heading">平台总览</h2>
+      <p>当前身份：{account.displayName}（@{account.username}）</p>
+      <div className="overview-quick-links">
+        <Link className="primary-button inline-block" to="/tenants">管理入驻租户</Link>
+        <Link className="quiet-button inline-block" to="/sessions">查看本人会话</Link>
       </div>
-    </div>
+    </section>
+  )
+}
+
+function TenantWorkspace({ account, onExpired, onLoggedOut }: {
+  account: Account
+  onExpired: () => void
+  onLoggedOut: () => void
+}) {
+  const { pathname } = useLocation()
+  const [workspace, setWorkspace] = useState<TenantWorkspace>()
+  const [pending, setPending] = useState(true)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setPending(true)
+    setError('')
+    workspaceApi.get(controller.signal).then(setWorkspace).catch((failure: unknown) => {
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else setError(accessError(failure))
+    }).finally(() => {
+      if (!controller.signal.aborted) setPending(false)
+    })
+    return () => controller.abort()
+  }, [onExpired, revision])
+
+  async function logout() {
+    await tenantAuth.logout()
+    onLoggedOut()
+  }
+
+  async function leaveWorkspace() {
+    try {
+      await tenantAuth.logout()
+    } finally {
+      onExpired()
+    }
+  }
+
+  if (pending && !workspace) {
+    return <main className="auth-screen"><section className="panel auth-panel"><p role="status">正在加载租户工作区</p></section></main>
+  }
+  if (error || !workspace) {
+    return (
+      <main className="auth-screen">
+        <section className="panel auth-panel" aria-labelledby="workspace-error-heading">
+          <h1 id="workspace-error-heading">租户后台不可用</h1>
+          <p className="auth-error" role="alert">{error || '租户工作区信息不可用。'}</p>
+          <div className="form-actions">
+            <button className="primary-button" onClick={() => setRevision((value) => value + 1)}>重试</button>
+            <button className="quiet-button" onClick={leaveWorkspace}>返回登录</button>
+          </div>
+        </section>
+      </main>
+    )
+  }
+
+  const groups = tenantGroups(workspace)
+  const current = groups.flatMap((group) => group.pages).find((page) => page.path === pathname)
+  if (!current) return <Navigate to={tenantHomePage.path} replace />
+
+  return (
+    <WorkspaceShell account={{ ...account, displayName: workspace.account.displayName }} groups={groups}
+      current={current} storageKey={`huamei.tenant.${workspace.tenant.id}.tabs`} brand={`${workspace.tenant.name} 租户后台`}
+      onExpired={onExpired} onLogout={logout}>
+      {current.name === 'tenant-overview' && <TenantOverview workspace={workspace} groups={groups} />}
+      {current.name === 'tenant-sessions' && <SessionsPage onExpired={onExpired} api={tenantSessionApi} />}
+      {current.name.startsWith('tenant-') && current.name !== 'tenant-overview' && current.name !== 'tenant-sessions' && (
+        <section className="panel overview-panel"><p role="status">{current.title}功能正在准备中。</p></section>
+      )}
+    </WorkspaceShell>
+  )
+}
+
+function TenantOverview({ workspace, groups }: { workspace: TenantWorkspace; groups: ReturnType<typeof tenantGroups> }) {
+  const quickLinks = groups.flatMap((group) => group.pages).filter((page) => page.path !== tenantHomePage.path)
+  return (
+    <section className="panel overview-panel" aria-labelledby="tenant-overview-heading">
+      <p className="eyebrow">租户范围 · {workspace.tenant.code}</p>
+      <h2 id="tenant-overview-heading">{workspace.tenant.name}</h2>
+      <p>当前身份：{workspace.account.displayName}（@{workspace.account.username}）</p>
+      <p>可见范围：{workspace.visibleScopes.length} 个</p>
+      <div className="overview-quick-links">
+        {quickLinks.map((page: Page) => <Link className="quiet-button inline-block" to={page.path} key={page.path}>{page.title}</Link>)}
+      </div>
+    </section>
   )
 }
