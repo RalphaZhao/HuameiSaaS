@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   deliveryStatusLabels,
   memberApi,
@@ -19,19 +19,24 @@ import {
   type MemberFormState,
 } from './MemberActions'
 import { ApiError } from './auth'
+import { CsvExportPanel } from './CsvExportPanel'
 import { roleApi, type Role } from './governance'
 import { MemberGrantsPanel } from './MemberGrantsPanel'
+import { managedSessionApi } from './security'
+import { SessionsPage } from './SessionsPage'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 import type { VisibleScope } from './workspace'
 
 const pageSize = 20
 
-export function MemberManagement({ scope, permissions, visibleScopes, onExpired, embedded = false }: {
+export function MemberManagement({ scope, permissions, visibleScopes, onExpired, embedded = false, canExport = false, canManageSessions = false }: {
   scope: MemberScopeContext
   permissions: MemberPermissions
   visibleScopes: VisibleScope[]
   onExpired: () => void
   embedded?: boolean
+  canExport?: boolean
+  canManageSessions?: boolean
 }) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<MemberStatus | ''>('')
@@ -59,6 +64,9 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   const [formBusy, setFormBusy] = useState(false)
   const [formError, setFormError] = useState('')
   const createAttempt = useRef({ fingerprint: '', key: '' })
+  const selectedSessionApi = useMemo(() => selected
+    ? managedSessionApi(scope.kind, selected.id, scope.tenantId)
+    : undefined, [scope.kind, scope.tenantId, selected?.id])
 
   useEffect(() => {
     if (!permissions.canRead) {
@@ -329,6 +337,11 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         onRenew={renewInvitation} onChangeStatus={changeStatus} onReplaceScope={replaceScope} />}
 
       {selected && <MemberGrantsPanel key={selected.id} scope={scope} memberId={selected.id} roles={roles} scopeOptions={visibleScopes} onExpired={onExpired} />}
+
+      {selectedSessionApi && <SessionsPage key={'member-sessions-' + selected?.id} api={selectedSessionApi}
+        title="成员登录会话" embedded canManage={canManageSessions} onExpired={onExpired} />}
+
+      {canExport && <CsvExportPanel context={{ audience: scope.kind, tenantId: scope.tenantId, kind: 'members' }} canGenerate onExpired={onExpired} />}
 
       {creating && <section className="detail-section entity-editor" aria-labelledby="create-member-heading">
         <h3 id="create-member-heading">创建并邀请成员</h3>

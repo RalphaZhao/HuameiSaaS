@@ -61,6 +61,7 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
   useEffect(() => {
     if (tab === 'service') return
     const controller = new AbortController()
+    setWorkspace(undefined)
     setWorkspacePending(true)
     setWorkspaceError('')
     workspaceApi.platformTenant(tenantId, controller.signal).then(setWorkspace).catch((failure: unknown) => {
@@ -380,7 +381,9 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
 function MemberPanel({ detail, workspace, onExpired }: { detail: TenantDetailData; workspace: TenantWorkspace; onExpired: () => void }) {
   return (
     <MemberManagement scope={{ kind: 'platform', tenantId: detail.tenant.id }} visibleScopes={platformScopes(detail)}
-      onExpired={onExpired} embedded permissions={{
+      onExpired={onExpired} embedded canExport={hasAction(workspace.permissions, 'tenant.member.export')}
+      canManageSessions={hasAction(workspace.permissions, 'tenant.session.manage')
+        || hasAction(workspace.permissions, 'platform.session.manage')} permissions={{
         canRead: workspace.permissions.canReadMembers,
         canManage: workspace.permissions.canManageMembers,
         canUpdate: hasAction(workspace.permissions, memberActions.update),
