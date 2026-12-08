@@ -426,5 +426,3 @@ def platform_status_department(
         str(tenant_id), str(department_id), request.cookies.get(COOKIE), platform=True,
         request_id=request.state.request_id, data=data,
     )
-
-
