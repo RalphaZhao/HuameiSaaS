@@ -99,6 +99,8 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
         setResult({ items: [], total: 0, page: 1, pageSize })
+        setEditor(undefined)
+        setStatusTarget(undefined)
         setError(tenantError(failure))
       } else handleTenantError(failure, onExpired, setError)
     }).finally(() => {
@@ -106,6 +108,10 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     })
     return () => controller.abort()
   }, [filters, kind, onExpired, permissions.canRead, revision, scope])
+
+  useEffect(() => {
+    if (editor?.mode === 'edit' && editor.item) setForm(editorForm(editor.item))
+  }, [editor?.item?.version])
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -124,18 +130,21 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     setFormError('')
   }
 
-  function openEdit(item: EntityRecord) {
-    const itemOrganizationId = 'organizationId' in item ? item.organizationId : organizations[0]?.id ?? ''
-    setEditor({ mode: 'edit', item })
-    setForm({
+  function editorForm(item: EntityRecord): FormState {
+    return {
       code: item.code,
       name: item.name,
-      organizationId: itemOrganizationId,
+      organizationId: 'organizationId' in item ? item.organizationId : organizations[0]?.id ?? '',
       address: 'address' in item ? item.address : '',
       confirmedBy: 'confirmedBy' in item ? item.confirmedBy : '',
       storeId: 'storeId' in item && item.storeId ? item.storeId : '',
       scope: 'scope' in item ? item.scope : 'organization',
-    })
+    }
+  }
+
+  function openEdit(item: EntityRecord) {
+    setEditor({ mode: 'edit', item })
+    setForm(editorForm(item))
     setFormError('')
   }
 

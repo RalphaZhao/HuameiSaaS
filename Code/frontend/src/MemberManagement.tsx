@@ -73,6 +73,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
         setItems([])
         setTotal(0)
+        setSelected(undefined)
         setError(tenantError(failure))
       } else handleTenantError(failure, onExpired, setError)
     }).finally(() => {
