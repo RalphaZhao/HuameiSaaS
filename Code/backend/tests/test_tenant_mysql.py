@@ -58,6 +58,11 @@ TENANT_ADMIN_ACTION_SET = {
     TENANT_MEMBER_READ, "tenant.member.manage", "tenant.role.read", "tenant.role.manage",
     "tenant.invitation.issue",
 }
+HISTORICAL_MIGRATION_CHECKSUMS = {
+    "001": "45d936d14e193b966fb363ad1cb492f085dcae0c757971b1212a4e7f857689ec",
+    "002": "f23860f4f8b91b0c9539633b4841330da31b4de4411ed3451f3fed84ddd08c7c",
+    "003": "79a349c69a58d5632a41f684803eaf051369382b71c60e7c3eb8dd4a87ab5ded",
+}
 
 
 @skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
@@ -178,7 +183,13 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual({"001", "002", "003"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003", "004"}, {row["version"] for row in versions})
+        stored_checksums = {
+            row["version"]: row["checksum"]
+            for row in self.all("SELECT version, checksum FROM schema_migrations")
+        }
+        for version, checksum in HISTORICAL_MIGRATION_CHECKSUMS.items():
+            self.assertEqual(stored_checksums[version], checksum)
         self.assertIsNotNone(self.one(
             "SELECT id FROM platform_roles WHERE code = 'platform_operator' AND status = 'active'",
         ))
@@ -202,7 +213,45 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             cursor.execute("DELETE FROM schema_migrations")
         migrate(self.database)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004"])
+
+    async def test_old_003_database_is_upgraded_by_004(self) -> None:
+        client = await self.client()
+        tenant_id = (await self.onboard(client, self.payload())).json()["tenantId"]
+        role = self.one(
+            "SELECT id FROM tenant_roles WHERE tenant_id = %s AND code = 'tenant_admin'",
+            (tenant_id,),
+        )
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE role_action FROM tenant_role_actions AS role_action "
+                "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+                "WHERE role_action.tenant_id = %s AND role_action.role_id = %s "
+                "AND permission.code = 'tenant.member.read'",
+                (tenant_id, role["id"]),
+            )
+            cursor.execute(
+                "INSERT IGNORE INTO tenant_role_actions (tenant_id, role_id, action_id) "
+                "SELECT %s, %s, permission.id FROM permission_actions AS permission "
+                "WHERE permission.code = 'platform.tenant.member.read'",
+                (tenant_id, role["id"]),
+            )
+            cursor.execute("DELETE FROM schema_migrations WHERE version = '004'")
+
+        migrate(self.database)
+        migrate(self.database)
+        versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004"])
+        rows = self.all(
+            "SELECT permission.code FROM tenant_role_actions AS role_action "
+            "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+            "WHERE role_action.tenant_id = %s AND role_action.role_id = %s",
+            (tenant_id, role["id"]),
+        )
+        self.assertEqual({row["code"] for row in rows}, TENANT_ADMIN_ACTION_SET)
+        self.assertNotIn(PLATFORM_MEMBER_READ, {row["code"] for row in rows})
+        for role_code, expected in PLATFORM_ROLE_ACTION_SETS.items():
+            self.assertEqual(self.platform_role_actions(role_code), expected, role_code)
 
     async def test_onboarding_idempotency_conflict_and_audit(self) -> None:
         client = await self.client()

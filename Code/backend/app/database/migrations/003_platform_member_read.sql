@@ -12,3 +12,9 @@ SELECT role.id, permission.id
 FROM platform_roles AS role
 JOIN permission_actions AS permission ON permission.code = 'platform.tenant.member.read'
 WHERE role.code IN ('platform_admin', 'platform_operator', 'platform_viewer', 'platform_auditor');
+
+INSERT IGNORE INTO tenant_role_actions (tenant_id, role_id, action_id)
+SELECT role.tenant_id, role.id, permission.id
+FROM tenant_roles AS role
+JOIN permission_actions AS permission ON permission.code = 'platform.tenant.member.read'
+WHERE role.code = 'tenant_admin';
