@@ -313,7 +313,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {organizations.length === 0 ? <p className="empty-inline">暂无机构。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>机构编码</th><th>机构名称</th><th>状态</th><th>版本</th></tr></thead>
-            <tbody>{organizations.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{item.status}</td><td>{item.version}</td></tr>)}</tbody>
+            <tbody>{organizations.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{entityStatusLabels[item.status] ?? item.status}</td><td>{item.version}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -322,7 +322,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {stores.length === 0 ? <p className="empty-inline">暂无门店。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>门店</th><th>所属机构</th><th>地址</th><th>资料确认人</th><th>状态</th></tr></thead>
-            <tbody>{stores.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{item.address}</td><td>{item.confirmedBy}</td><td>{item.status}</td></tr>)}</tbody>
+            <tbody>{stores.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{item.address}</td><td>{item.confirmedBy}</td><td>{entityStatusLabels[item.status] ?? item.status}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -331,7 +331,7 @@ function OrganizationPanel({ organizations, stores, departments }: {
         {departments.length === 0 ? <p className="empty-inline">暂无部门。</p> : (
           <div className="tenant-table-wrap"><table className="tenant-table">
             <thead><tr><th>部门</th><th>所属机构</th><th>归属范围</th><th>状态</th></tr></thead>
-            <tbody>{departments.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{storeName(item.storeId)}</td><td>{item.status}</td></tr>)}</tbody>
+            <tbody>{departments.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{storeName(item.storeId)}</td><td>{entityStatusLabels[item.status] ?? item.status}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -339,6 +339,11 @@ function OrganizationPanel({ organizations, stores, departments }: {
   )
 }
 
+const entityStatusLabels: Record<string, string> = {
+  pending: '待启用',
+  active: '正常',
+  disabled: '停用',
+}
 const invitationLabels: Record<string, string> = {
   pending: '待接受',
   accepted: '已接受',

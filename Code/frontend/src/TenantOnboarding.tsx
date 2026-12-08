@@ -44,6 +44,7 @@ export function TenantOnboarding({ onCancel, onCreated, onExpired }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submissions = useRef(new Map<string, string>())
+  const submissionLock = useRef(false)
 
   function update(name: keyof typeof initial, value: string) {
     setFields((current) => ({ ...current, [name]: value }))
@@ -69,7 +70,7 @@ export function TenantOnboarding({ onCancel, onCreated, onExpired }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || submissionLock.current) return
     setError('')
     if (step === 0 && fields.validFrom > fields.validUntil) {
       setError('有效期结束日期应晚于或等于开始日期。')
@@ -116,6 +117,7 @@ export function TenantOnboarding({ onCancel, onCreated, onExpired }: {
       submissions.current.set(fingerprint, key)
     }
 
+    submissionLock.current = true
     setBusy(true)
     try {
       const result = await tenantApi.onboard(body, key)
@@ -123,6 +125,7 @@ export function TenantOnboarding({ onCancel, onCreated, onExpired }: {
     } catch (failure) {
       handleTenantError(failure, onExpired, setError)
     } finally {
+      submissionLock.current = false
       setBusy(false)
     }
   }
