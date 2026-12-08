@@ -15,6 +15,7 @@ from app.database.migration import migrate
 from app.models.auth import Username
 from app.services.access import AccessError
 from app.services.auth import PASSWORDS
+from app.services.production import validate_production
 from app.services.tenant_control import TenantControlService
 
 
@@ -74,6 +75,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="华美 SaaS 数据库管理")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="创建当前业务版本的数据库表")
+    production_check = commands.add_parser("production-check", help="校验生产环境安全门禁")
+    production_check.add_argument("--strict", action="store_true")
     account = commands.add_parser("create-platform-account", help="创建一个平台账号")
     account.add_argument("--username", required=True)
     account.add_argument("--display-name", required=True)
@@ -95,6 +98,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         settings = Settings()
+        if args.command == "production-check":
+            validate_production(settings, strict=args.strict)
+            print("生产安全门禁通过")
+            return 0
         if settings.mysql_url is None:
             raise ValueError("请先设置 HUAMEI_MYSQL_URL")
         database = Database(settings.mysql_url.get_secret_value())

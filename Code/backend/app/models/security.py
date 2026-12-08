@@ -149,7 +149,7 @@ class AuditEventDetail(AuditEventSummary):
     before_values: dict[str, object] | None
     after_values: dict[str, object] | None
     full_snapshot: dict[str, object] | None
-    role_versions: list[dict[str, object]]
+    role_versions: list[int | dict[str, object]]
     authorization_snapshot: dict[str, object] | None
 
 
@@ -173,3 +173,6 @@ class ExportJob(ApiModel):
     downloaded_at: datetime | None
     revoked_at: datetime | None
     created_at: datetime
+
+class ExportRevokeRequest(RequestModel):
+    reason: Reason
