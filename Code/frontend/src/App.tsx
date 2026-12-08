@@ -12,7 +12,7 @@ import { WorkspaceShell } from './WorkspaceShell'
 import { accessError, tenantAuth } from './access'
 import { ApiError, auth, authError, type Account } from './auth'
 import { groups as platformGroups, homePage as platformHome, pages as platformPages } from './pages'
-import { hasAction, memberActions, tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
+import { canCreateOrganization, hasAction, memberActions, tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
 
 type WorkspaceSession =
   | { kind: 'platform'; account: Account }
@@ -253,7 +253,8 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'tenant-organizations' && (
         <OrganizationMaintenance kind="organizations" scope={{ kind: 'tenant' }}
           permissions={{ canRead: workspace.permissions.canReadOrganizations, canManage: workspace.permissions.canManageOrganizations }}
-          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+          visibleScopes={workspace.visibleScopes} onExpired={onExpired}
+          canCreate={canCreateOrganization(workspace.permissions, workspace.visibleScopes)} />
       )}
       {current.name === 'tenant-stores' && (
         <OrganizationMaintenance kind="stores" scope={{ kind: 'tenant' }}

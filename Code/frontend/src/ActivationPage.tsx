@@ -2,6 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import {
   accessError,
+  passwordCategoryCount,
+  passwordCharacterClasses,
+  passwordPolicyMessage,
   passwordRequirements,
   passwordValid,
   tenantAuth,
@@ -105,6 +108,7 @@ export function ActivationPage() {
               <input type="password" autoComplete="new-password" required value={confirmation}
                 disabled={state === 'activating'} onChange={(event) => setConfirmation(event.target.value)} />
             </label>
+            <p className="form-hint">{passwordPolicyMessage}。</p>
             <ul className="password-rules" aria-label="密码规则">
               {passwordRequirements.map((rule) => (
                 <li key={rule.id} className={rule.test(password) ? 'met' : ''}>
@@ -112,6 +116,14 @@ export function ActivationPage() {
                 </li>
               ))}
             </ul>
+            <div className="password-classes" aria-label="密码字符类别">
+              <p>已满足 {passwordCategoryCount(password)} / 4 类，任选三类即可。</p>
+              <ul>{passwordCharacterClasses.map((characterClass) => (
+                <li key={characterClass.id} className={characterClass.test(password) ? 'met' : ''}>
+                  {characterClass.test(password) ? '✓' : '○'} {characterClass.label}
+                </li>
+              ))}</ul>
+            </div>
             {error && <p className="auth-error" role="alert">{error}</p>}
             <button type="submit" className="primary-button" disabled={state === 'activating'}>
               {state === 'activating' ? '正在激活' : '激活账号'}

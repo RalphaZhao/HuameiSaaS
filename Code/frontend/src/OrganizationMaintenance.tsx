@@ -52,15 +52,17 @@ const emptyForm: FormState = {
   scope: 'organization',
 }
 
-export function OrganizationMaintenance({ kind, scope, permissions, visibleScopes, onExpired, embedded = false }: {
+export function OrganizationMaintenance({ kind, scope, permissions, visibleScopes, onExpired, embedded = false, canCreate = true }: {
   kind: OrganizationKind
   scope: EntityScope
   permissions: OrganizationPermissions
   visibleScopes: VisibleScope[]
   onExpired: () => void
   embedded?: boolean
+  canCreate?: boolean
 }) {
   const title = titles[kind]
+  const createAllowed = permissions.canManage && canCreate
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<EntityStatus | ''>('')
   const [filters, setFilters] = useState<EntityFilters>({ q: '', status: '', page: 1, pageSize })
@@ -240,12 +242,15 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     <section className={`entity-maintenance ${embedded ? 'detail-section' : 'panel entity-page'}`} aria-labelledby={`${kind}-heading`}>
       <div className="panel-heading">
         <div><p className="eyebrow">范围化维护</p><h3 id={`${kind}-heading`}>{title}</h3></div>
-        {permissions.canManage && (
+        {createAllowed && (
           <button type="button" className="primary-button" disabled={organizations.length === 0 && kind !== 'organizations'}
             onClick={openCreate}>新增{title}</button>
         )}
       </div>
       <p className="form-hint">当前授权范围：{visibleScopes.length} 个。列表和写入均受机构范围约束。</p>
+      {kind === 'organizations' && permissions.canManage && !canCreate && (
+        <p className="permission-note" role="status">当前为门店或部门范围，只能查看机构，不能新增机构。</p>
+      )}
 
       <form className="tenant-filters member-filters" onSubmit={search}>
         <label>搜索<input value={query} placeholder={`${title}编码或名称`} onChange={(event) => setQuery(event.target.value)} /></label>

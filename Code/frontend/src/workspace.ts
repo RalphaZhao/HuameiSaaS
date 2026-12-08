@@ -1,5 +1,5 @@
 import { apiRequest, type Account } from './auth'
-import { entityApi, type EntityRecord } from './organizations'
+import { entityApi, type EntityRecord, type OrganizationKind } from './organizations'
 import type { MenuGroup, Page } from './pages'
 import type { TenantStatus } from './tenants'
 
@@ -88,6 +88,10 @@ export function hasAction(permissions: WorkspacePermissions, action: string): bo
   return permissions.actions.includes(action)
 }
 
+export function canCreateOrganization(permissions: WorkspacePermissions, scopes: VisibleScope[]): boolean {
+  return permissions.canManageOrganizations && scopes.some((scope) => scope.storeId === null && scope.departmentId === null)
+}
+
 export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
   const permissions = workspace.permissions
   const organizationPages: Page[] = []
@@ -126,6 +130,18 @@ export function clearScopeNameCache(): void {
   scopeNameCache.clear()
 }
 
+async function loadAllEntities(kind: OrganizationKind): Promise<EntityRecord[]> {
+  const items: EntityRecord[] = []
+  let page = 1
+  while (true) {
+    const result = await entityApi.list({ kind: 'tenant' }, kind, {
+      q: '', status: '', page, pageSize: 100,
+    })
+    items.push(...result.items)
+    if (items.length >= result.total || result.items.length === 0) return items
+    page += 1
+  }
+}
 async function resolveScopeNames(payload: WorkspacePayload): Promise<ScopeNames> {
   const permissions = payload.permissions
   const readable = [permissions.canReadOrganizations, permissions.canReadStores, permissions.canReadDepartments]
@@ -133,23 +149,15 @@ async function resolveScopeNames(payload: WorkspacePayload): Promise<ScopeNames>
   const cached = scopeNameCache.get(cacheKey)
   if (cached) return cached
 
-  const filters = { q: '', status: '' as const, page: 1, pageSize: 100 }
-  const scope = { kind: 'tenant' as const }
   const request = Promise.all([
-    permissions.canReadOrganizations
-      ? entityApi.list(scope, 'organizations', filters).catch(() => undefined)
-      : Promise.resolve(undefined),
-    permissions.canReadStores
-      ? entityApi.list(scope, 'stores', filters).catch(() => undefined)
-      : Promise.resolve(undefined),
-    permissions.canReadDepartments
-      ? entityApi.list(scope, 'departments', filters).catch(() => undefined)
-      : Promise.resolve(undefined),
+    permissions.canReadOrganizations ? loadAllEntities('organizations').catch(() => []) : Promise.resolve([]),
+    permissions.canReadStores ? loadAllEntities('stores').catch(() => []) : Promise.resolve([]),
+    permissions.canReadDepartments ? loadAllEntities('departments').catch(() => []) : Promise.resolve([]),
   ]).then(([organizations, stores, departments]) => {
     const names: ScopeNames = { organizations: new Map(), stores: new Map(), departments: new Map() }
-    for (const item of organizations?.items ?? []) names.organizations.set(item.id, item.name)
-    for (const item of stores?.items ?? []) names.stores.set(item.id, item.name)
-    for (const item of departments?.items ?? []) names.departments.set(item.id, item.name)
+    for (const item of organizations) names.organizations.set(item.id, item.name)
+    for (const item of stores) names.stores.set(item.id, item.name)
+    for (const item of departments) names.departments.set(item.id, item.name)
     return names
   })
   scopeNameCache.set(cacheKey, request)

@@ -243,3 +243,7 @@ button:disabled { opacity: 0.55; }
   .entity-filters, .member-filters, .overview-columns { grid-template-columns: 1fr; }
   .authorization-list li { grid-template-columns: 1fr; }
 }
+.password-classes { padding: 10px 12px; border-radius: 7px; background: #f7fafc; color: #64778a; font-size: 13px; }
+.password-classes ul { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
+.password-classes li { white-space: nowrap; }
+.password-classes .met { color: #146446; }

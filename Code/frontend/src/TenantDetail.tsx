@@ -14,7 +14,7 @@ import {
   type TenantDetail as TenantDetailData,
   type TenantStatus,
 } from './tenants'
-import { hasAction, memberActions, workspaceApi, type TenantWorkspace, type VisibleScope } from './workspace'
+import { canCreateOrganization, hasAction, memberActions, workspaceApi, type TenantWorkspace, type VisibleScope } from './workspace'
 
 export type DetailTab = 'service' | 'organization' | 'members'
 

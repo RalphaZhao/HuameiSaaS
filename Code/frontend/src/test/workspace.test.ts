@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearScopeNameCache, tenantGroups, workspaceApi, type TenantWorkspace } from '../workspace'
+import { canCreateOrganization, clearScopeNameCache, tenantGroups, workspaceApi, type TenantWorkspace } from '../workspace'
 
 function response(status: number, body: object): Response {
   return new Response(JSON.stringify(body), {
@@ -56,6 +56,20 @@ describe('tenantGroups', () => {
     expect(paths).toContain('/tenant/sessions')
   })
 
+
+  it('只有机构级范围才允许新增机构', () => {
+    const permissions = workspace({ canManageOrganizations: true }).permissions
+    const organizationScope = {
+      id: 'org', organizationId: 'org-1', organizationName: '机构 1', storeId: null, storeName: null,
+      departmentId: null, departmentName: null,
+    }
+    const storeScope = {
+      id: 'store', organizationId: 'org-1', organizationName: '机构 1', storeId: 'store-1', storeName: '门店 1',
+      departmentId: null, departmentName: null,
+    }
+    expect(canCreateOrganization(permissions, [organizationScope])).toBe(true)
+    expect(canCreateOrganization(permissions, [storeScope])).toBe(false)
+  })
   it('manage-only 不显示对应页面', () => {
     const groups = tenantGroups(workspace({
       canManageOrganizations: true,
@@ -101,11 +115,51 @@ describe('workspace scope names', () => {
     const first = await workspaceApi.get()
     expect(first.visibleScopes[0]).toMatchObject({ organizationName: '华东机构', storeName: '上海门店', departmentName: '销售部' })
     await workspaceApi.get()
-    const nameCalls = fetchMock.mock.calls.filter((call) => ['/api/tenant/organizations?', '/api/tenant/stores?', '/api/tenant/departments?']
+    let nameCalls = fetchMock.mock.calls.filter((call) => ['/api/tenant/organizations?', '/api/tenant/stores?', '/api/tenant/departments?']
       .some((prefix) => String(call[0]).startsWith(prefix)))
     expect(nameCalls).toHaveLength(3)
+    clearScopeNameCache()
+    await workspaceApi.get()
+    nameCalls = fetchMock.mock.calls.filter((call) => ['/api/tenant/organizations?', '/api/tenant/stores?', '/api/tenant/departments?']
+      .some((prefix) => String(call[0]).startsWith(prefix)))
+    expect(nameCalls).toHaveLength(6)
   })
 
+  it('范围名称解析会分页加载全部机构', async () => {
+    const permissions = workspace({ canReadOrganizations: true }).permissions
+    const targetId = '10000000-0000-4000-8000-000000000101'
+    const payload = {
+      ...workspacePayload(permissions),
+      visibleScopes: [{ organizationId: targetId, storeId: null, departmentId: null }],
+    }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/workspace') return response(200, payload)
+        if (url.includes('/api/tenant/organizations?') && url.includes('page=1')) {
+          return response(200, {
+            items: Array.from({ length: 100 }, (_, index) => ({
+              id: `organization-${index + 1}`, tenantId: 'tenant-1', code: `ORG-${index + 1}`,
+              name: `机构 ${index + 1}`, status: 'active', effectiveStatus: 'active', version: 1,
+            })),
+            total: 101, page: 1, pageSize: 100,
+          })
+        }
+        if (url.includes('/api/tenant/organizations?') && url.includes('page=2')) {
+          return response(200, {
+            items: [{ id: targetId, tenantId: 'tenant-1', code: 'ORG-101', name: '目标机构', status: 'active', effectiveStatus: 'active', version: 1 }],
+            total: 101, page: 2, pageSize: 100,
+          })
+        }
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await workspaceApi.get()
+    expect(result.visibleScopes[0].organizationName).toBe('目标机构')
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/api/tenant/organizations?'))).toHaveLength(2)
+  })
   it('无组织读取权限时使用非 UUID 的可读降级名称', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(response(200, workspacePayload(workspace().permissions)))

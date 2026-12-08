@@ -1,4 +1,5 @@
 import { ApiError, apiRequest, authError, type Account, type Session } from './auth'
+import { b3ErrorMessage, passwordPolicyMessage } from './errors'
 import type { WorkspacePermissions } from './workspace'
 
 export interface TenantLoginInput {
@@ -32,25 +33,47 @@ export interface InvitationVerification {
   expiresAt: string
 }
 
+export interface PasswordCharacterClass {
+  id: 'lower' | 'upper' | 'number' | 'symbol'
+  label: string
+  test: (password: string) => boolean
+}
+
 export interface PasswordRequirement {
   id: string
   label: string
   test: (password: string) => boolean
 }
 
+export const passwordCharacterClasses: PasswordCharacterClass[] = [
+  { id: 'lower', label: '小写字母', test: (password) => /\p{Ll}/u.test(password) },
+  { id: 'upper', label: '大写字母', test: (password) => /\p{Lu}/u.test(password) },
+  { id: 'number', label: '数字', test: (password) => /\p{Nd}/u.test(password) },
+  { id: 'symbol', label: '符号', test: (password) => /[^\p{L}\p{N}]/u.test(password) },
+]
+
+export function passwordCategoryCount(password: string): number {
+  return passwordCharacterClasses.filter((characterClass) => characterClass.test(password)).length
+}
+
 export const passwordRequirements: PasswordRequirement[] = [
-  { id: 'length', label: '至少 12 个字符', test: (password) => Array.from(password).length >= 12 },
-  { id: 'length-max', label: '不超过 128 个字符', test: (password) => Array.from(password).length <= 128 },
-  { id: 'lower', label: '包含小写字母', test: (password) => /[a-z]/.test(password) },
-  { id: 'upper', label: '包含大写字母', test: (password) => /[A-Z]/.test(password) },
-  { id: 'number', label: '包含数字', test: (password) => /\d/.test(password) },
-  { id: 'symbol', label: '包含特殊字符', test: (password) => /[^A-Za-z0-9]/.test(password) },
+  {
+    id: 'length',
+    label: '12 至 128 个字符',
+    test: (password) => Array.from(password).length >= 12 && Array.from(password).length <= 128,
+  },
+  {
+    id: 'categories',
+    label: '大写、小写、数字、符号至少包含三类',
+    test: (password) => passwordCategoryCount(password) >= 3,
+  },
 ]
 
 export function passwordValid(password: string): boolean {
   return passwordRequirements.every((requirement) => requirement.test(password))
 }
 
+export { passwordPolicyMessage }
 function post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
   return apiRequest<T>('/tenant/auth' + path, {
     method: 'POST',
@@ -83,14 +106,10 @@ export function accessError(error: unknown): string {
     case 'TENANT_DISABLED': return '当前租户已停用，不能登录。'
     case 'TENANT_EXITED': return '当前租户已退出，不能登录。'
     case 'TENANT_EXPIRED': return '当前租户服务有效期已结束，请联系平台管理员。'
-    case 'INVITATION_EXPIRED': return '邀请已过期，请联系租户管理员重新发送邀请。'
-    case 'INVITATION_REVOKED': return '邀请已撤销，请联系租户管理员重新发送邀请。'
-    case 'INVITATION_USED':
-    case 'INVITATION_REPLAYED':
-      return '该邀请已使用，不能重复激活。'
-    case 'INVITATION_INVALID': return '邀请链接无效，请核对链接后重试。'
-    case 'PASSWORD_POLICY': return '密码需为 12 至 128 个字符，并符合安全要求。'
+    case 'INVITATION_REPLAYED': return '该邀请已使用，不能重复激活。'
   }
+  const mapped = b3ErrorMessage(error.code)
+  if (mapped) return mapped
   if (error.status === 401) return '租户编码、账号或密码错误，请确认账号属于租户入口。'
   if (error.status === 403) return '当前请求无权执行，请联系管理员核对登录入口和权限。'
   if (error.status === 404) return '邀请或租户信息不存在，请核对链接。'

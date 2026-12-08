@@ -60,6 +60,7 @@ describe('OrganizationMaintenance', () => {
 
     const table = await screen.findByRole('table')
     expect(table).toHaveTextContent('正常')
+    expect(screen.getByRole('button', { name: '新增机构' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: '编辑' }))
     const name = screen.getByLabelText('名称')
     fireEvent.change(name, { target: { value: '本地修改机构' } })
@@ -69,5 +70,19 @@ describe('OrganizationMaintenance', () => {
     await user.click(screen.getByRole('button', { name: '刷新列表' }))
     await waitFor(() => expect(screen.getByLabelText('名称')).toHaveValue('已刷新机构'))
     expect(screen.getByRole('button', { name: '保存' })).toBeInTheDocument()
+  })
+
+  it('门店或部门范围管理员只能查看机构，不能新增机构', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, { items: [organization], total: 1, page: 1, pageSize: 20 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(
+      <OrganizationMaintenance kind="organizations" scope={scope} visibleScopes={visibleScopes}
+        permissions={{ canRead: true, canManage: true }} canCreate={false} onExpired={vi.fn()} />,
+    )
+
+    await screen.findByRole('table')
+    expect(screen.queryByRole('button', { name: '新增机构' })).not.toBeInTheDocument()
+    expect(screen.getByText('当前为门店或部门范围，只能查看机构，不能新增机构。')).toBeInTheDocument()
   })
 })

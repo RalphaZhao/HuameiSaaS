@@ -1,3 +1,5 @@
+import { b3ErrorMessage } from './errors'
+
 export interface Account {
   id: string
   username: string
@@ -90,6 +92,8 @@ export function authError(error: unknown): string {
     const wait = error.retryAfter ? `，请在 ${error.retryAfter} 秒后重试` : '，请稍后重试'
     return '登录尝试次数过多' + wait + '。'
   }
+  const mapped = b3ErrorMessage(error.code)
+  if (mapped && error.code !== 'INVALID_CREDENTIALS') return mapped
   switch (error.code) {
     case 'INVALID_CREDENTIALS': return '账号或密码错误，请确认账号属于平台入口。'
     case 'LOGIN_RATE_LIMITED': return error.retryAfter
