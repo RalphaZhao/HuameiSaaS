@@ -5,10 +5,30 @@ import { b3ErrorMessage } from '../errors'
 import { tenantError } from '../tenants'
 
 const b3Codes = [
+  'AUTH_EPOCH_STALE',
+  'BUILT_IN_ROLE_PROTECTED',
+  'DUPLICATE_GRANT',
+  'DUPLICATE_ROLE_BINDING',
+  'INVALID_GRANT_PERIOD',
+  'LAST_PLATFORM_ADMIN_PROTECTED',
+  'PREVIEW_TOKEN_USED',
+  'ACCOUNT_CONFLICT',
+  'ACTION_NOT_FOUND',
+  'GRANT_NOT_FOUND',
+  'GRANT_REVISION_CONFLICT',
+  'INVALID_GRANT_STATUS',
+  'PREVIEW_EXPIRED',
+  'PREVIEW_REQUIRED',
+  'PREVIEW_TOKEN_EXPIRED',
+  'PREVIEW_TOKEN_INVALID',
+  'ROLE_CONFLICT',
+  'ROLE_VERSION_CONFLICT',
+  'SCOPE_CHAIN_INVALID',
   'DEPARTMENT_CONFLICT',
   'FORBIDDEN',
   'FORBIDDEN_ORIGIN',
   'IDEMPOTENCY_CONFLICT',
+  'IDEMPOTENCY_REQUIRED',
   'INVALID_CREDENTIALS',
   'INVALID_MEMBER_STATUS',
   'INVALID_TRANSITION',
@@ -55,6 +75,12 @@ describe('B3 error mappings', () => {
     ['INVITATION_OUTBOX_KEY_INVALID', '邀请加密配置不可用'],
   ])('将 %s 映射为明确中文提示', (code, message) => {
     expect(tenantError(new ApiError(409, code, 'raw server message'))).toContain(message)
+  })
+
+  it('AUTH_EPOCH_STALE 和预览过期使用明确中文提示', () => {
+    expect(tenantError(new ApiError(401, 'AUTH_EPOCH_STALE', 'stale'))).toContain('重新登录')
+    expect(tenantError(new ApiError(428, 'PREVIEW_REQUIRED', 'preview'))).toContain('差异预览')
+    expect(tenantError(new ApiError(409, 'GRANT_REVISION_CONFLICT', 'conflict'))).toContain('刷新')
   })
 
   it('激活流程的密码规则错误显示统一安全要求', () => {

@@ -7,6 +7,7 @@ import {
   type MemberPermissions,
   type MemberScope,
 } from './members'
+import type { Role } from './governance'
 import { uniqueOrganizations, uniqueStores } from './organizations'
 import type { VisibleScope } from './workspace'
 
@@ -21,8 +22,8 @@ export interface MemberFormState {
 
 export interface MemberScopeInput {
   roleId: string
-  scopeType: 'organization' | 'store' | 'department'
-  organizationId: string
+  scopeType: 'tenant' | 'organization' | 'store' | 'department'
+  organizationId: string | null
   storeId: string | null
   departmentId: string | null
   validUntil: string | null
@@ -43,7 +44,14 @@ export function newMemberForm(scopes: VisibleScope[]): MemberFormState {
 
 export function scopeInputFromForm(form: MemberFormState, visibleScopes: VisibleScope[]): MemberScopeInput | undefined {
   const chosen = visibleScopes.find((item) => item.id === form.scopeId)
-  if (!chosen || chosen.scopeType === 'tenant' || !chosen.organizationId || !form.roleId.trim()) return undefined
+  if (!chosen || !form.roleId.trim()) return undefined
+  if (chosen.scopeType === 'tenant') {
+    return {
+      roleId: form.roleId.trim(), scopeType: 'tenant', organizationId: null,
+      storeId: null, departmentId: null, validUntil: form.validUntil || null,
+    }
+  }
+  if (!chosen.organizationId) return undefined
   return {
     roleId: form.roleId.trim(),
     scopeType: chosen.scopeType,
@@ -60,6 +68,7 @@ export function MemberDetailPanel(props: {
   detailError: string
   permissions: MemberPermissions
   visibleScopes: VisibleScope[]
+  roles: Role[]
   profile: { displayName: string; contact: string }
   setProfile: (value: { displayName: string; contact: string }) => void
   profileBusy: boolean
@@ -109,7 +118,7 @@ export function MemberDetailPanel(props: {
       <button className="primary-button" disabled={props.profileBusy}>{member.status === 'disabled' ? '恢复成员' : '停用成员'}</button></form>}
     {props.permissions.canReplaceGrants && <form className="auth-form member-action" onSubmit={props.onReplaceScope}>
       <h4>替换基础范围</h4>
-      <MemberScopeFields form={props.form} setForm={props.setForm} visibleScopes={props.visibleScopes} busy={props.profileBusy} />
+      <MemberScopeFields form={props.form} setForm={props.setForm} visibleScopes={props.visibleScopes} roles={props.roles} busy={props.profileBusy} />
       <button className="primary-button" disabled={props.profileBusy}>替换全部授权</button></form>}
     {props.actionError && <p className="auth-error" role="alert">{props.actionError}</p>}
     {props.actionNotice && <p className="success-message" role="status">{props.actionNotice}</p>}
@@ -117,10 +126,11 @@ export function MemberDetailPanel(props: {
   </section>
 }
 
-export function MemberFormFields({ form, setForm, visibleScopes, busy }: {
+export function MemberFormFields({ form, setForm, visibleScopes, roles, busy }: {
   form: MemberFormState
   setForm: (value: MemberFormState) => void
   visibleScopes: VisibleScope[]
+  roles: Role[]
   busy: boolean
 }) {
   return <>
@@ -130,21 +140,23 @@ export function MemberFormFields({ form, setForm, visibleScopes, busy }: {
         onChange={(event) => setForm({ ...form, displayName: event.target.value })} /></label>
       <label>联系方式<input required value={form.contact} disabled={busy}
         onChange={(event) => setForm({ ...form, contact: event.target.value })} /></label></div>
-    <MemberScopeFields form={form} setForm={setForm} visibleScopes={visibleScopes} busy={busy} />
+    <MemberScopeFields form={form} setForm={setForm} visibleScopes={visibleScopes} roles={roles} busy={busy} />
   </>
 }
 
-function MemberScopeFields({ form, setForm, visibleScopes, busy }: {
+function MemberScopeFields({ form, setForm, visibleScopes, roles, busy }: {
   form: MemberFormState
   setForm: (value: MemberFormState) => void
   visibleScopes: VisibleScope[]
+  roles: Role[]
   busy: boolean
 }) {
   const chosen = visibleScopes.find((item) => item.id === form.scopeId)
   const organizations = uniqueOrganizations(visibleScopes)
   const stores = uniqueStores(visibleScopes, chosen?.organizationId ?? '')
-  return <div className="tenant-fields"><label>角色 ID<input required value={form.roleId} disabled={busy}
-    onChange={(event) => setForm({ ...form, roleId: event.target.value })} /></label>
+  return <div className="tenant-fields"><label>角色<select required value={form.roleId} disabled={busy}
+    onChange={(event) => setForm({ ...form, roleId: event.target.value })}><option value="">请选择角色</option>
+    {roles.map((role) => <option key={role.id} value={role.id}>{role.name}（{role.code}）</option>)}</select></label>
     <label>授权范围<select required value={form.scopeId} disabled={busy}
       onChange={(event) => setForm({ ...form, scopeId: event.target.value })}><option value="">请选择范围</option>
       {visibleScopes.map((item) => <option key={item.id} value={item.id}>{visibleScopeLabel(item)}</option>)}</select></label>
