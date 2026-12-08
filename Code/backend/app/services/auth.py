@@ -10,6 +10,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 
 from app.database import Database
 from app.database.auth import AuthRepository
+from app.database.security_policies import SecurityPolicyRepository
 from app.models.auth import Account, LoginRequest, Session
 
 
@@ -39,15 +40,22 @@ class AuthService:
         username_hash = _digest(username)
         with self._database.transaction() as connection:
             repo = AuthRepository(connection)
+            policy = SecurityPolicyRepository(connection).platform_policy()
             limit = repo.lock_login_limit(username_hash, _now())
             now = _now()
-            start = limit["window_started_at"]
+            start_value = limit["window_started_at"]
             count = limit["failure_count"]
-            if start + LOGIN_WINDOW <= now:
-                start, count = now, 0
-
-            if count >= LOGIN_LIMIT:
-                retry_after = max(1, math.ceil((start + LOGIN_WINDOW - now).total_seconds()))
+            locked_until = limit.get("locked_until")
+            window = timedelta(minutes=policy.abnormal_window_minutes)
+            if start_value + window <= now:
+                start_value, count, locked_until = now, 0, None
+            if locked_until is not None and locked_until > now:
+                retry_after = max(1, math.ceil((locked_until - now).total_seconds()))
+                repo.audit("login", "rate_limited", now)
+                error = AuthError(429, "LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after)
+            elif count >= policy.abnormal_threshold:
+                retry_after = max(1, math.ceil((start_value + window - now).total_seconds()))
+                repo.save_login_limit(username_hash, start_value, count, now + timedelta(minutes=policy.lockout_minutes))
                 repo.audit("login", "rate_limited", now)
                 error = AuthError(429, "LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after)
             else:
@@ -60,15 +68,20 @@ class AuthService:
                         repo.update_password_hash(account["id"], PASSWORDS.hash(data.password))
                     token = secrets.token_urlsafe(32)
                     session_id = str(uuid4())
-                    repo.save_login_limit(username_hash, now, 0)
-                    repo.create_session(session_id, account["id"], _digest(token),
-                                        user_agent[:255] if user_agent else None,
-                                        now, now + SESSION_LIFETIME, account["auth_epoch"])
+                    repo.save_login_limit(username_hash, now, 0, None)
+                    lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
+                    repo.create_session(
+                        session_id, account["id"], _digest(token),
+                        user_agent[:255] if user_agent else None,
+                        now, now + lifetime, account["auth_epoch"], policy.version,
+                    )
                     repo.audit("login", "success", now, account_id=account["id"], session_id=session_id)
                     return _public_account(account), token
                 if count == 0:
-                    start = now
-                repo.save_login_limit(username_hash, start, count + 1)
+                    start_value = now
+                next_count = count + 1
+                next_locked = now + timedelta(minutes=policy.lockout_minutes) if next_count >= policy.abnormal_threshold else None
+                repo.save_login_limit(username_hash, start_value, next_count, next_locked)
                 repo.audit("login", "denied", now, account_id=account["id"] if account else None)
                 error = AuthError(401, "INVALID_CREDENTIALS", "账号或密码错误")
 
@@ -83,28 +96,56 @@ class AuthService:
         with self._database.transaction() as connection:
             repo = AuthRepository(connection)
             account, current, now = self.require_session(repo, token)
+            policy = SecurityPolicyRepository(connection).platform_policy()
+            absolute_lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
+            idle_since = now - timedelta(minutes=policy.idle_timeout_minutes)
             return [
                 Session(
                     id=row["id"], createdAt=_utc(row["created_at"]), lastSeenAt=_utc(row["last_seen_at"]),
-                    expiresAt=_utc(row["expires_at"]), userAgent=row["user_agent"], current=row["id"] == current,
+                    expiresAt=_utc(min(row["expires_at"], row["created_at"] + absolute_lifetime)),
+                    userAgent=row["user_agent"], current=row["id"] == current,
                 )
-                for row in repo.list_sessions(account["id"], now, now - IDLE_TIMEOUT)
+                for row in repo.list_sessions(account["id"], now, idle_since)
+                if row["created_at"] + absolute_lifetime > now
             ]
 
-    def revoke(self, token: str | None, target_id: str, reason: str) -> bool:
-        with self._database.transaction() as connection:
-            repo = AuthRepository(connection)
-            account, current, now = self.require_session(repo, token)
-            account_id = account["id"]
-            target = repo.find_owned_session(account_id, target_id)
-            if target:
+    def revoke(
+        self, token: str | None, target_id: str, reason: str, proof: str | None,
+        request_id: str,
+    ) -> bool:
+        from app.database.reauth import ReauthRepository
+        from app.services.access import AccessError, record_failure
+        from app.services.reauth import ReauthService
+
+        account_id: str | None = None
+        try:
+            with self._database.transaction() as connection:
+                repo = AuthRepository(connection)
+                account, current, now = self.require_session(repo, token)
+                account_id = account["id"]
+                target = repo.find_owned_session(account_id, target_id)
+                if target is None:
+                    raise AuthError(404, "SESSION_NOT_FOUND", "未找到该会话")
+                ReauthService(self._database).consume(
+                    connection, proof, actor_type="platform", account_id=account_id,
+                    member_id=None, tenant_id=None, session_id=current,
+                    auth_epoch=int(account["auth_epoch"]),
+                    action="platform.session.revoke", resource_type="platform_session",
+                    resource_id=target_id, resource_version=None,
+                )
                 if target["revoked_at"] is None:
                     repo.revoke_session(target_id, now)
                     repo.audit("revoke", "success", now, account_id=account_id,
                                session_id=target_id, reason=reason)
                 return current == target_id
-            repo.audit("revoke", "denied", now, account_id=account_id, session_id=target_id, reason=reason)
-        raise AuthError(404, "SESSION_NOT_FOUND", "未找到该会话")
+        except (AuthError, AccessError) as error:
+            record_failure(
+                self._database, request_id=request_id, action="platform.session.revoke",
+                target_type="platform_session", target_id=target_id,
+                outcome="denied" if error.status in {401, 403, 404} else "rejected",
+                reason=error.code, actor_account_id=account_id,
+            )
+            raise
 
     def logout(self, token: str | None) -> None:
         with self._database.transaction() as connection:
@@ -141,11 +182,15 @@ class AuthService:
             raise AuthError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
         if account["status"] != "active":
             return None
+        policy = SecurityPolicyRepository(repo._connection).platform_policy()
+        absolute_lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
+        idle_lifetime = timedelta(minutes=policy.idle_timeout_minutes)
         if (
             session is None
             or session["revoked_at"] is not None
             or session["expires_at"] <= now
-            or session["last_seen_at"] <= now - IDLE_TIMEOUT
+            or session["created_at"] + absolute_lifetime <= now
+            or session["last_seen_at"] <= now - idle_lifetime
         ):
             return None
         return account, session["id"], now

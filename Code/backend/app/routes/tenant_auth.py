@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Cookie, Depends, Request, Response
+from fastapi import APIRouter, Cookie, Depends, Header, Request, Response
 
 from app.models.access import (
     InvitationActivateRequest,
@@ -55,9 +55,13 @@ def sessions(service: Service, token: SessionToken = None) -> TenantSessionsResp
 @router.post("/sessions/{session_id}/revoke", status_code=204)
 def revoke(
     session_id: UUID, data: RevokeRequest, request: Request, response: Response,
-    service: Service, token: SessionToken = None,
+    service: Service,
+    proof: Annotated[str | None, Header(alias="X-Reauth-Proof")] = None,
+    token: SessionToken = None,
 ) -> Response:
-    if service.revoke(token, str(session_id), data.reason, request.state.request_id):
+    if service.revoke(
+        token, str(session_id), data.reason, proof, request.state.request_id,
+    ):
         _clear_cookie(request, response)
     response.status_code = 204
     return response

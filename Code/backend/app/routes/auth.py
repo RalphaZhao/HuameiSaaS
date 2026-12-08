@@ -1,15 +1,16 @@
 from collections.abc import Callable
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pymysql
-from fastapi import APIRouter, Cookie, Depends, Request, Response
+from fastapi import APIRouter, Cookie, Depends, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from app.config import Settings
 from app.models.auth import AccountResponse, LoginRequest, LogoutRequest, RevokeRequest, SessionsResponse
+from app.services.access import AccessError
 from app.services.auth import AuthError, AuthService, SESSION_LIFETIME
 
 
@@ -22,6 +23,7 @@ class AuthRoute(APIRoute):
         handle = super().get_route_handler()
 
         async def guarded(request: Request) -> Response:
+            request_id = _request_id(request)
             try:
                 if request.method == "POST":
                     settings: Settings = request.app.state.settings
@@ -32,20 +34,41 @@ class AuthRoute(APIRoute):
                         raise AuthError(415, "UNSUPPORTED_MEDIA_TYPE", "请求必须使用 JSON 格式")
                 response = await handle(request)
             except RequestValidationError:
-                response = _error_response(AuthError(422, "VALIDATION_ERROR", "请检查输入格式"))
-            except AuthError as error:
-                response = _error_response(error)
+                response = _error_response(
+                    AuthError(422, "VALIDATION_ERROR", "请检查输入格式"), request_id,
+                )
+            except (AuthError, AccessError) as error:
+                response = _error_response(error, request_id)
             except pymysql.MySQLError:
-                response = _error_response(AuthError(503, "AUTH_UNAVAILABLE", "认证服务暂不可用"))
+                response = _error_response(
+                    AuthError(503, "AUTH_UNAVAILABLE", "认证服务暂不可用"), request_id,
+                )
+            response.headers["X-Request-ID"] = request_id
             response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
         return guarded
 
 
-def _error_response(error: AuthError) -> JSONResponse:
+def _error_response(error, request_id: str) -> JSONResponse:
     headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
-    return JSONResponse({"code": error.code, "message": str(error)}, status_code=error.status, headers=headers)
+    return JSONResponse(
+        {"code": error.code, "message": str(error), "requestId": request_id},
+        status_code=error.status, headers=headers,
+    )
+
+
+def _request_id(request: Request) -> str:
+    candidate = request.headers.get("x-request-id")
+    request_id = str(uuid4())
+    if candidate:
+        try:
+            request_id = str(UUID(candidate))
+        except ValueError:
+            pass
+    request.state.request_id = request_id
+    return request_id
 
 
 def get_service(request: Request) -> AuthService:
@@ -80,10 +103,15 @@ def sessions(auth: Service, token: SessionToken = None) -> SessionsResponse:
 
 
 @router.post("/sessions/{session_id}/revoke", status_code=204)
-def revoke(session_id: UUID, data: RevokeRequest, request: Request,
-           auth: Service, token: SessionToken = None) -> Response:
+def revoke(
+    session_id: UUID, data: RevokeRequest, request: Request, auth: Service,
+    proof: Annotated[str | None, Header(alias="X-Reauth-Proof")] = None,
+    token: SessionToken = None,
+) -> Response:
     response = Response(status_code=204)
-    if auth.revoke(token, str(session_id), data.reason):
+    if auth.revoke(
+        token, str(session_id), data.reason, proof, request.state.request_id,
+    ):
         _clear_cookie(request, response)
     return response
 

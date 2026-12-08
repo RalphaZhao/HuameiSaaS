@@ -2,12 +2,13 @@ import hashlib
 import math
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from argon2.exceptions import InvalidHashError, VerificationError
 
 from app.database import Database
+from app.database.security_policies import SecurityPolicyRepository
 from app.database.tenant_auth import TenantAuthRepository
 from app.models.access import (
     InvitationActivateRequest,
@@ -56,22 +57,24 @@ class TenantAuthService:
         error: AccessError | None = None
         with self._database.transaction() as connection:
             repository = TenantAuthRepository(connection)
+            policy = SecurityPolicyRepository(connection).tenant_policy_for_code(tenant_code)
             limit = repository.lock_login_limit(login_key, now_utc())
             now = now_utc()
-            start = limit["window_started_at"]
+            start_value = limit["window_started_at"]
             count = limit["failure_count"]
-            if start + LOGIN_WINDOW <= now:
-                start, count = now, 0
-            if count >= LOGIN_LIMIT:
-                retry_after = max(1, math.ceil((start + LOGIN_WINDOW - now).total_seconds()))
-                error = AccessError(
-                    429, "TENANT_LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after,
-                )
+            locked_until = limit.get("locked_until")
+            window = timedelta(minutes=policy.abnormal_window_minutes)
+            if start_value + window <= now:
+                start_value, count, locked_until = now, 0, None
+            if locked_until is not None and locked_until > now:
+                retry_after = max(1, math.ceil((locked_until - now).total_seconds()))
+                error = AccessError(429, "TENANT_LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after)
+            elif count >= policy.abnormal_threshold:
+                retry_after = max(1, math.ceil((start_value + window - now).total_seconds()))
+                repository.save_login_limit(login_key, start_value, count, now + timedelta(minutes=policy.lockout_minutes))
+                error = AccessError(429, "TENANT_LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after)
             else:
                 member = repository.find_login_member(tenant_code, username)
-                if member:
-                    failure_member_id = member["member_id"]
-                    failure_tenant_id = member["tenant_id"]
                 password_hash = member["password_hash"] if member and member["password_hash"] else _DUMMY_HASH
                 password_valid = _verify(password_hash, data.password)
                 tenant_valid = False
@@ -83,24 +86,25 @@ class TenantAuthService:
                 if member and member["member_status"] == "active" and password_valid and tenant_valid:
                     token = secrets.token_urlsafe(32)
                     session_id = str(uuid4())
-                    repository.save_login_limit(login_key, now, 0)
+                    repository.save_login_limit(login_key, now, 0, None)
+                    lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
                     repository.create_session(
                         session_id, member["tenant_id"], member["member_id"], _digest(token),
-                        user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
-                        member["member_auth_epoch"],
+                        user_agent[:255] if user_agent else None, now, now + lifetime,
+                        member["member_auth_epoch"], policy.version,
                     )
                     actions = repository.resolve_actions(member["tenant_id"], member["member_id"], now)
-                    scopes = visible_scope_models(
-                        repository.visible_scopes(member["tenant_id"], member["member_id"], now),
-                    )
+                    scopes = visible_scope_models(repository.visible_scopes(member["tenant_id"], member["member_id"], now))
                     repository.audit(
                         request_id, "tenant", member["member_id"], None, member["tenant_id"],
                         "tenant.login", "tenant_member", member["member_id"], "success", now,
                     )
                     return _access_response(member, actions, scopes), token
                 if count == 0:
-                    start = now
-                repository.save_login_limit(login_key, start, count + 1)
+                    start_value = now
+                next_count = count + 1
+                next_locked = now + timedelta(minutes=policy.lockout_minutes) if next_count >= policy.abnormal_threshold else None
+                repository.save_login_limit(login_key, start_value, next_count, next_locked)
                 repository.audit(
                     request_id, "tenant", member["member_id"] if member else None, None,
                     member["tenant_id"] if member else None, "tenant.login", "tenant", tenant_code,
@@ -122,33 +126,68 @@ class TenantAuthService:
             repository = TenantAuthRepository(connection)
             context = self.require_session(repository, token)
             now = now_utc()
+            policy = SecurityPolicyRepository(connection).tenant_policy(context.tenant_id)
+            absolute_lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
+            now = now_utc()
             return TenantSessionsResponse(items=[
                 TenantSession(
                     id=row["id"], created_at=utc(row["created_at"]),
-                    last_seen_at=utc(row["last_seen_at"]), expires_at=utc(row["expires_at"]),
+                    last_seen_at=utc(row["last_seen_at"]),
+                    expires_at=utc(min(row["expires_at"], row["created_at"] + absolute_lifetime)),
                     user_agent=row["user_agent"], current=row["id"] == context.session_id,
                 )
                 for row in repository.list_sessions(
-                    context.tenant_id, context.member_id, now, now - IDLE_TIMEOUT,
+                    context.tenant_id, context.member_id, now,
+                    now - timedelta(minutes=policy.idle_timeout_minutes),
                 )
+                if row["created_at"] + absolute_lifetime > now
             ])
 
-    def revoke(self, token: str | None, session_id: str, reason: str, request_id: str) -> bool:
-        with self._database.transaction() as connection:
-            repository = TenantAuthRepository(connection)
-            context = self.require_session(repository, token)
-            target = repository.find_owned_session(context.tenant_id, context.member_id, session_id)
-            if target is None:
-                raise AccessError(404, "SESSION_NOT_FOUND", "未找到该会话")
-            now = now_utc()
-            if target["revoked_at"] is None:
-                repository.revoke_session(session_id, now)
-                repository.audit(
-                    request_id, "tenant", context.member_id, None, context.tenant_id,
-                    "tenant.session.revoke", "tenant_session", session_id, "success", now,
-                    reason=reason,
+    def revoke(
+        self, token: str | None, session_id: str, reason: str, proof: str | None,
+        request_id: str,
+    ) -> bool:
+        context = None
+        try:
+            with self._database.transaction() as connection:
+                repository = TenantAuthRepository(connection)
+                context = self.require_session(repository, token)
+                target = repository.find_owned_session(
+                    context.tenant_id, context.member_id, session_id,
                 )
-            return context.session_id == session_id
+                if target is None:
+                    raise AccessError(404, "SESSION_NOT_FOUND", "未找到该会话")
+                member = repository.find_session_member(
+                    context.tenant_id, context.member_id,
+                )
+                if member is None:
+                    raise AccessError(404, "SESSION_NOT_FOUND", "未找到该会话")
+                from app.services.reauth import ReauthService
+                ReauthService(self._database).consume(
+                    connection, proof, actor_type="tenant", account_id=None,
+                    member_id=context.member_id, tenant_id=context.tenant_id,
+                    session_id=context.session_id or "", auth_epoch=int(member["auth_epoch"]),
+                    action="tenant.session.revoke", resource_type="tenant_session",
+                    resource_id=session_id, resource_version=None,
+                )
+                now = now_utc()
+                if target["revoked_at"] is None:
+                    repository.revoke_session(session_id, now)
+                    repository.audit(
+                        request_id, "tenant", context.member_id, None, context.tenant_id,
+                        "tenant.session.revoke", "tenant_session", session_id, "success", now,
+                        reason=reason,
+                    )
+                return context.session_id == session_id
+        except AccessError as error:
+            record_failure(
+                self._database, request_id=request_id, action="tenant.session.revoke",
+                target_type="tenant_session", target_id=session_id,
+                outcome="denied" if error.status in {401, 403, 404} else "rejected",
+                reason=error.code, tenant_id=context.tenant_id if context else None,
+                actor_member_id=context.member_id if context else None,
+            )
+            raise
 
     def logout(self, token: str | None, request_id: str) -> None:
         with self._database.transaction() as connection:
@@ -201,10 +240,12 @@ class TenantAuthService:
                 )
                 token = secrets.token_urlsafe(32)
                 session_id = str(uuid4())
+                activate_policy = SecurityPolicyRepository(connection).tenant_policy(row["tenant_id"])
                 repository.create_session(
                     session_id, row["tenant_id"], row["member_id"], _digest(token),
-                    user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
-                    row["member_auth_epoch"],
+                    user_agent[:255] if user_agent else None, now,
+                    now + timedelta(minutes=activate_policy.absolute_timeout_minutes),
+                    row["member_auth_epoch"], activate_policy.version,
                 )
                 actions = repository.resolve_actions(row["tenant_id"], row["member_id"], now)
                 scopes = visible_scope_models(
@@ -252,9 +293,14 @@ class TenantAuthService:
             or not member["valid_from"] <= now.date() <= member["valid_until"]
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        policy = SecurityPolicyRepository(repository._connection).tenant_policy(member["tenant_id"])
+        absolute_lifetime = timedelta(minutes=policy.absolute_timeout_minutes)
+        idle_lifetime = timedelta(minutes=policy.idle_timeout_minutes)
         if (
-            session is None or session["revoked_at"] is not None or session["expires_at"] <= now
-            or session["last_seen_at"] <= now - IDLE_TIMEOUT
+            session is None or session["revoked_at"] is not None
+            or session["expires_at"] <= now
+            or session["created_at"] + absolute_lifetime <= now
+            or session["last_seen_at"] <= now - idle_lifetime
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         if touch:
