@@ -56,6 +56,13 @@ def _role_surface(value: str) -> str:
     return normalized
 
 
+def _tenant_role_surface(value: str) -> str:
+    normalized = {"tenantTemplate": "tenant_template", "tenantCustom": "tenant_custom"}.get(value, value)
+    if normalized not in {"tenant_template", "tenant_custom"}:
+        raise AccessError(422, "VALIDATION_ERROR", "surface 必须为 tenant_template 或 tenant_custom")
+    return normalized
+
+
 @tenant_role_router.get("/actions", response_model=ActionList)
 def tenant_actions(service: Service, request: Request) -> ActionList:
     return service.actions("tenant", None, request.cookies.get(TENANT_COOKIE))
@@ -64,13 +71,15 @@ def tenant_actions(service: Service, request: Request) -> ActionList:
 @tenant_role_router.get("/roles", response_model=RoleList)
 def tenant_roles(
     service: Service, request: Request,
+    surface: str | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
     status: str | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> RoleList:
+    selected_surface = _tenant_role_surface(surface) if surface is not None else "tenant"
     return service.list_roles(
-        "tenant", None, request.cookies.get(TENANT_COOKIE), query=q, status=status,
+        selected_surface, None, request.cookies.get(TENANT_COOKIE), query=q, status=status,
         tenant_id=None, page=page, page_size=page_size,
     )
 
@@ -94,10 +103,14 @@ def tenant_revision_preview(
 
 
 @tenant_role_router.get("/roles/options", response_model=RoleList)
-def tenant_role_options(service: Service, request: Request) -> RoleList:
+def tenant_role_options(
+    service: Service, request: Request,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=500)] = 500,
+) -> RoleList:
     return service.list_roles(
         "tenant", None, request.cookies.get(TENANT_COOKIE), query="", status="active",
-        tenant_id=None, page=1, page_size=100,
+        tenant_id=None, page=page, page_size=page_size,
     )
 
 

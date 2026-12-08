@@ -265,6 +265,23 @@ class GovernanceScopeMySQLTests(GovernanceMySQLBase):
         self.assertIn(first_role["id"], {item["id"] for item in roles.json()["items"]})
         self.assertTrue(all(item["tenantId"] == self.tenant_id for item in roles.json()["items"]))
         self.assertNotIn(second_role["id"], {item["id"] for item in roles.json()["items"]})
+        templates = await self.tenant.get(
+            "/tenant/roles?surface=tenant_template&page=1&pageSize=100",
+        )
+        self.assertEqual(templates.status_code, 200, templates.text)
+        self.assertIn(self.role_id, {item["id"] for item in templates.json()["items"]})
+        self.assertTrue(all(item["surface"] == "tenant_template" for item in templates.json()["items"]))
+        custom = await self.tenant.get(
+            "/tenant/roles?surface=tenant_custom&page=1&pageSize=100",
+        )
+        self.assertEqual(custom.status_code, 200, custom.text)
+        self.assertIn(first_role["id"], {item["id"] for item in custom.json()["items"]})
+        self.assertTrue(all(item["surface"] == "tenant_custom" for item in custom.json()["items"]))
+        invalid_surface = await self.tenant.get("/tenant/roles?surface=platform")
+        self.assertEqual(
+            (invalid_surface.status_code, invalid_surface.json()["code"]),
+            (422, "VALIDATION_ERROR"),
+        )
         self.assertNotEqual(second_code, self.tenant_code)
 
     async def test_builtin_role_actions_and_role_code_conflict(self) -> None:
@@ -378,3 +395,35 @@ class GovernanceScopeMySQLTests(GovernanceMySQLBase):
             (401, "AUTH_EPOCH_STALE"),
         )
         self.assertEqual((await combined.get("/access/roles")).status_code, 200)
+
+
+    async def test_tenant_role_options_aggregate_more_than_one_hundred(self) -> None:
+        rows = []
+        for index in range(120):
+            rows.append((
+                str(__import__("uuid").uuid4()), self.tenant_id,
+                f"OPTION-{index:03d}-{secrets.token_hex(3)}", f"选项角色 {index}",
+                "批量选项测试", 1, "active", "tenant_custom",
+            ))
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            for row in rows:
+                cursor.execute(
+                    "INSERT INTO tenant_roles (id, tenant_id, code, name, description, version, "
+                    "status, created_at, surface) VALUES (%s, %s, %s, %s, %s, %s, %s, "
+                    "UTC_TIMESTAMP(6), %s)",
+                    row,
+                )
+        options = await self.tenant.get("/tenant/roles/options")
+        self.assertEqual(options.status_code, 200, options.text)
+        self.assertGreaterEqual(options.json()["total"], 121)
+        self.assertGreater(len(options.json()["items"]), 100)
+        self.assertEqual(options.json()["pageSize"], 500)
+        self.assertIn(self.role_id, {item["id"] for item in options.json()["items"]})
+        self.assertEqual(
+            {item["surface"] for item in options.json()["items"]},
+            {"tenant_template", "tenant_custom"},
+        )
+        second_page = await self.tenant.get("/tenant/roles/options?page=2&pageSize=50")
+        self.assertEqual(second_page.status_code, 200, second_page.text)
+        self.assertEqual(len(second_page.json()["items"]), 50)
+        self.assertEqual(second_page.json()["total"], options.json()["total"])
