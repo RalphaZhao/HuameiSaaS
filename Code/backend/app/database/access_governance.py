@@ -25,12 +25,12 @@ class AccessGovernanceRepository:
             )
         return self._all(
             "SELECT code, name, description, scope_kind, is_high_risk FROM permission_actions "
-            "WHERE scope_kind = 'tenant' OR code LIKE 'access.%' ORDER BY is_high_risk DESC, code",
+            "WHERE scope_kind = 'tenant' OR code LIKE 'access.%%' ORDER BY is_high_risk DESC, code",
             (),
         )
 
     def roles(
-        self, surface: str, tenant_id: str | None, query: str, status: str | None,
+        self, surface: str | None, tenant_ids: set[str] | None, query: str, status: str | None,
         now: datetime,
     ) -> list[dict]:
         if surface == "platform":
@@ -53,11 +53,17 @@ class AccessGovernanceRepository:
                 (now, now, *parameters),
             )
         else:
-            conditions = ["role.surface = %s"]
-            parameters = [surface]
-            if tenant_id:
-                conditions.append("role.tenant_id = %s")
-                parameters.append(tenant_id)
+            conditions = ["1 = 1"]
+            parameters: list[Any] = []
+            if surface and surface != "tenant":
+                conditions.append("role.surface = %s")
+                parameters.append(surface)
+            if tenant_ids is not None:
+                if not tenant_ids:
+                    return []
+                placeholders = ", ".join(["%s"] * len(tenant_ids))
+                conditions.append(f"role.tenant_id IN ({placeholders})")
+                parameters.extend(sorted(tenant_ids))
             if query:
                 conditions.append("(role.code LIKE %s OR role.name LIKE %s)")
                 parameters.extend((f"%{query}%", f"%{query}%"))
@@ -320,6 +326,23 @@ class AccessGovernanceRepository:
             "AND grant_row.status = 'active' AND grant_row.valid_from <= %s AND grant_row.valid_until > %s "
             "GROUP BY member.id, member.tenant_id, member.username, member.display_name, member.status, "
             "member.auth_epoch ORDER BY member.created_at, member.id",
+            (tenant_id, role_id, now, now),
+        )
+
+    def tenant_role_member_rows(
+        self, tenant_id: str, role_id: str, now: datetime,
+    ) -> list[dict]:
+        return self._all(
+            "SELECT member.id, member.id AS member_id, NULL AS account_id, "
+            "'tenant_member' AS subject_type, member.username, member.display_name, "
+            "member.status, member.auth_epoch, grant_row.role_version, grant_row.scope_type, "
+            "grant_row.scope_organization_id, grant_row.scope_store_id, "
+            "grant_row.scope_department_id FROM tenant_members AS member "
+            "JOIN tenant_member_grants AS grant_row ON grant_row.tenant_id = member.tenant_id "
+            "AND grant_row.member_id = member.id WHERE grant_row.tenant_id = %s "
+            "AND grant_row.role_id = %s AND grant_row.status = 'active' "
+            "AND grant_row.valid_from <= %s AND grant_row.valid_until > %s "
+            "ORDER BY member.created_at, member.id",
             (tenant_id, role_id, now, now),
         )
 

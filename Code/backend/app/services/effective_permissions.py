@@ -9,7 +9,10 @@ from app.models.governance import (
     EffectiveRoleVersion,
     EffectiveScopeChain,
 )
-from app.services.access import AccessError, require_action, scope_allows_tenant_global
+from app.services.access import (
+    AccessError, require_action, scope_allows_department_manage, scope_allows_organization_manage,
+    scope_allows_store_manage, scope_allows_tenant_global,
+)
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
 from app.services.grant_common import scope_covers, utc_naive
 
@@ -42,6 +45,10 @@ class EffectivePermissionService:
             valid_chain = repository.scope_chain_valid(
                 tenant_id, organization_id, store_id, department_id,
             )
+            if not self._actor_scope_allowed(
+                actor, data.scope_type, organization_id, store_id, department_id,
+            ):
+                return _denied(0, [], valid_chain, "SCOPE_NOT_VISIBLE", "检查范围超出当前账号授权")
             if data.target_type and data.target_id:
                 expected = {
                     "tenant": None,
@@ -150,13 +157,32 @@ class EffectivePermissionService:
         )
 
     @staticmethod
-    def _scope_visible(actor, grant: dict) -> bool:
-        from app.services.access import (
-            scope_allows_department_manage, scope_allows_organization_manage,
-            scope_allows_store_manage,
-        )
-        if grant["scope_type"] == "tenant":
+    def _actor_scope_allowed(
+        actor, scope_type: str, organization_id: str | None, store_id: str | None,
+        department_id: str | None,
+    ) -> bool:
+        if actor.unrestricted or scope_allows_tenant_global(actor):
             return True
+        if scope_type == "tenant":
+            return False
+        if scope_type == "organization":
+            return organization_id is not None and scope_allows_organization_manage(
+                actor, organization_id,
+            )
+        if scope_type == "store":
+            return (
+                organization_id is not None and store_id is not None
+                and scope_allows_store_manage(actor, organization_id, store_id)
+            )
+        return (
+            organization_id is not None and store_id is not None and department_id is not None
+            and scope_allows_department_manage(actor, organization_id, store_id, department_id)
+        )
+
+    @staticmethod
+    def _scope_visible(actor, grant: dict) -> bool:
+        if grant["scope_type"] == "tenant":
+            return scope_allows_tenant_global(actor)
         if grant["scope_department_id"]:
             return scope_allows_department_manage(
                 actor, grant["scope_organization_id"], grant["scope_store_id"],

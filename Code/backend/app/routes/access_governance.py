@@ -31,6 +31,7 @@ def get_service(request: Request) -> AccessGovernanceService:
 Service = Annotated[AccessGovernanceService, Depends(get_service)]
 access_router = APIRouter(prefix="/access", route_class=AccessRoute, tags=["角色与授权"])
 platform_router = APIRouter(prefix="/platform", route_class=AccessRoute, tags=["角色与授权别名"])
+tenant_role_router = APIRouter(prefix="/tenant", route_class=AccessRoute, tags=["租户角色与动作"])
 
 
 def _tokens(request: Request) -> tuple[str | None, str | None]:
@@ -49,6 +50,30 @@ def _role_surface(value: str) -> str:
     if normalized not in {"platform", "tenant_template", "tenant_custom"}:
         raise AccessError(422, "VALIDATION_ERROR", "surface 无效")
     return normalized
+
+
+@tenant_role_router.get("/actions", response_model=ActionList)
+def tenant_actions(service: Service, request: Request) -> ActionList:
+    return service.actions("tenant", None, request.cookies.get(TENANT_COOKIE))
+
+
+@tenant_role_router.get("/roles", response_model=RoleList)
+def tenant_roles(
+    service: Service, request: Request,
+    q: Annotated[str, Query(max_length=200)] = "",
+    status: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> RoleList:
+    return service.list_roles(
+        "tenant", None, request.cookies.get(TENANT_COOKIE), query=q, status=status,
+        tenant_id=None, page=page, page_size=page_size,
+    )
+
+
+@tenant_role_router.get("/roles/{role_id}", response_model=Role)
+def tenant_role_detail(role_id: UUID, service: Service, request: Request) -> Role:
+    return service.detail(role_id=str(role_id), platform_token=None, tenant_token=request.cookies.get(TENANT_COOKIE))
 
 
 @access_router.get("/actions", response_model=ActionList)

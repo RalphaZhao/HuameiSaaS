@@ -10,6 +10,7 @@ from app.database.access_governance import PLATFORM_BUILT_INS, TENANT_BUILT_INS,
 from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
 from app.database.tenant_auth import TenantAuthRepository
+from app.models.access import VisibleScope
 from app.models.governance import (
     ActionList,
     PermissionAction,
@@ -45,6 +46,8 @@ class GovernanceActor:
     session_id: str
     actions: frozenset[str]
     display_name: str
+    scopes: tuple[VisibleScope, ...] = ()
+    unrestricted: bool = False
 
 
 class AccessGovernanceService:
@@ -55,7 +58,8 @@ class AccessGovernanceService:
         with self._database.transaction() as connection:
             self._actor(connection, surface, platform_token, tenant_token, ACTION_READ)
             rows = AccessGovernanceRepository(connection).actions(surface)
-            return ActionList(items=[_action(row) for row in rows])
+            action_surface = "platform" if surface == "platform" else "tenant_template"
+            return ActionList(items=[_action(row, action_surface) for row in rows])
 
     def list_roles(
         self, surface: str, platform_token: str | None, tenant_token: str | None, *,
@@ -68,12 +72,19 @@ class AccessGovernanceService:
                 if actor.actor_type != "platform":
                     raise _not_found()
                 tenant_id = None
+                rows = repository.roles("platform", None, query.strip(), status, now)
             else:
-                tenant_id = self._tenant_filter(connection, actor, tenant_id, now)
-            rows = repository.roles(surface, tenant_id, query.strip(), status, now)
+                all_tenants, tenant_ids = self._tenant_selection(connection, actor, tenant_id, now)
+                rows = repository.roles(
+                    surface, None if all_tenants else tenant_ids, query.strip(), status, now,
+                )
+                for row in rows:
+                    row["affected_member_count"] = self._affected_count(
+                        connection, actor, row["tenant_id"], row["id"], now,
+                    )
             offset = (page - 1) * page_size
             return RoleList(
-                items=[_role(row, surface) for row in rows[offset:offset + page_size]],
+                items=[_role(row, row["surface"]) for row in rows[offset:offset + page_size]],
                 total=len(rows), page=page, page_size=page_size,
                 permissions=RolePermissions(
                     can_create=ROLE_MANAGE in actor.actions, can_edit=ROLE_MANAGE in actor.actions,
@@ -85,13 +96,17 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> Role:
         with self._database.transaction() as connection:
-            surface = "platform" if platform_token else "tenant"
+            surface = "tenant"
             actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             row = repository.find_role(role_id, now)
             if row is None:
                 raise _not_found()
             self._require_access(connection, actor, row, ROLE_READ, now)
+            if row["tenant_id"]:
+                row["affected_member_count"] = self._affected_count(
+                    connection, actor, row["tenant_id"], role_id, now,
+                )
             return _role(row, row["surface"])
 
     def preview(
@@ -114,7 +129,9 @@ class AccessGovernanceService:
                         raise _not_found()
                     if role["version"] != data.version:
                         raise AccessError(409, "VERSION_CONFLICT", "角色版本已变化，请重新预览")
-                    affected = role["affected_member_count"]
+                    affected = self._affected_count(
+                        connection, actor, role["tenant_id"], role_id, now,
+                    ) if role["tenant_id"] else role["affected_member_count"]
                     current_codes = set(role["action_codes"])
                 else:
                     if data.role_id is not None or data.version != 0:
@@ -145,9 +162,12 @@ class AccessGovernanceService:
                     preview_token=token, expires_at=utc(expires_at), role_version=data.version,
                     next_version=data.version + 1 if role_id else 1,
                     affected_member_count=affected,
-                    added_actions=[_action(row) for row in added],
-                    removed_actions=[_action(row) for row in removed],
-                    added_high_risk_actions=[_action(row) for row in added if row["is_high_risk"]],
+                    added_actions=[_action(row, _role_action_surface(data.surface)) for row in added],
+                    removed_actions=[_action(row, _role_action_surface(data.surface)) for row in removed],
+                    added_high_risk_actions=[
+                        _action(row, _role_action_surface(data.surface))
+                        for row in added if row["is_high_risk"]
+                    ],
                 )
         except AccessError as error:
             self._record_rejection(actor, request_id, "access.role.preview", role_id or "new", error)
@@ -178,6 +198,13 @@ class AccessGovernanceService:
                     role_type = role["role_type"]
                     tenant_id = role["tenant_id"]
                     surface = role["surface"]
+                    if _built_in(role) and (
+                        data.code != role["code"]
+                        or set(role["action_codes"]) != set(data.action_codes)
+                    ):
+                        raise AccessError(409, "BUILT_IN_ROLE_PROTECTED", "内置角色的编码和动作集合不可修改")
+                    if repository.role_code_exists(surface, tenant_id, data.code, exclude_id=role_id):
+                        raise AccessError(409, "ROLE_CONFLICT", "角色编码已存在")
                     before = _role(role, surface).model_dump(mode="json", by_alias=True)
                 else:
                     if data.version != 0:
@@ -215,6 +242,10 @@ class AccessGovernanceService:
                 repository.sync_current_role_version(role_type, tenant_id, new_role_id, version)
                 repository.use_preview(preview["id"], now)
                 current = repository.find_role(new_role_id, now)
+                if current["tenant_id"]:
+                    current["affected_member_count"] = self._affected_count(
+                        connection, actor, current["tenant_id"], new_role_id, now,
+                    )
                 result = _role(current, surface)
                 self._audit(
                     connection, request_id, actor, "access.role.create" if not role else "access.role.update",
@@ -223,7 +254,11 @@ class AccessGovernanceService:
                 )
                 return result
         except AccessError as error:
-            self._record_rejection(actor, request_id, "access.role.save", role_id or "new", error)
+            self._record_rejection(
+                actor, request_id,
+                "access.role.create" if role_id is None else "access.role.update",
+                role_id or "new", error,
+            )
             raise
 
     def change_status(
@@ -233,7 +268,7 @@ class AccessGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
-                surface = "platform" if platform_token else "tenant"
+                surface = "tenant"
                 actor, now = self._actor(
                     connection, surface, platform_token, tenant_token, ROLE_MANAGE,
                 )
@@ -274,7 +309,7 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleVersionList:
         with self._database.transaction() as connection:
-            surface = "platform" if platform_token else "tenant"
+            surface = "tenant"
             actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             role = repository.find_role(role_id, now)
@@ -296,17 +331,20 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleMemberList:
         with self._database.transaction() as connection:
-            surface = "platform" if platform_token else "tenant"
+            surface = "tenant"
             actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             role = repository.find_role(role_id, now)
             if role is None:
                 raise _not_found()
             self._require_access(connection, actor, role, ROLE_READ, now)
-            return RoleMemberList(items=[
-                RoleMember(**row)
-                for row in repository.role_members(role["role_type"], role["tenant_id"], role_id, now)
-            ])
+            if role["role_type"] == "tenant":
+                rows = self._tenant_role_members(
+                    connection, actor, role["tenant_id"], role_id, now,
+                )
+            else:
+                rows = repository.role_members("platform", None, role_id, now)
+            return RoleMemberList(items=[RoleMember(**row) for row in rows])
 
     def _actor(
         self, connection, surface: str, platform_token: str | None, tenant_token: str | None,
@@ -314,11 +352,16 @@ class AccessGovernanceService:
     ) -> tuple[GovernanceActor, datetime]:
         if platform_token:
             account, session_id, now = AuthService.require_session(AuthRepository(connection), platform_token)
-            actions = frozenset(PermissionRepository(connection).global_actions(account["id"], now))
+            permissions = PermissionRepository(connection)
+            actions = (
+                permissions.global_actions(account["id"], now)
+                if surface == "platform" else permissions.all_tenant_actions(account["id"], now)
+            )
             if action not in actions:
                 raise _not_found()
             return GovernanceActor(
-                "platform", account["id"], None, None, session_id, actions, account["display_name"],
+                "platform", account["id"], None, None, session_id, frozenset(actions),
+                account["display_name"],
             ), now
         if tenant_token:
             context = TenantAuthService.require_session(TenantAuthRepository(connection), tenant_token)
@@ -326,20 +369,71 @@ class AccessGovernanceService:
                 raise _not_found()
             return GovernanceActor(
                 "tenant", None, context.member_id, context.tenant_id, context.session_id or "",
-                context.actions, context.display_name,
+                context.actions, context.display_name, context.scopes,
             ), now_utc()
         raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
 
-    def _tenant_filter(
+    def _tenant_selection(
         self, connection, actor: GovernanceActor, tenant_id: str | None, now: datetime,
-    ) -> str | None:
+    ) -> tuple[bool, set[str]]:
         if actor.actor_type == "tenant":
             if tenant_id and tenant_id != actor.tenant_id:
                 raise _not_found()
-            return actor.tenant_id
+            return False, {actor.tenant_id}
+        permissions = PermissionRepository(connection)
+        all_tenants, tenant_ids = permissions.authorized_tenant_ids(actor.account_id, now)
+        tenant_ids = {
+            item for item in tenant_ids
+            if ROLE_READ in permissions.tenant_actions(actor.account_id, item, now)
+        }
         if tenant_id:
+            if not all_tenants and tenant_id not in tenant_ids:
+                raise _not_found()
             self._require_platform_tenant(connection, actor, tenant_id, ROLE_READ, now)
-        return tenant_id
+            return False, {tenant_id}
+        return all_tenants, tenant_ids
+
+    def _tenant_actor_scopes(
+        self, connection, actor: GovernanceActor, tenant_id: str, now: datetime,
+    ) -> tuple[VisibleScope, ...]:
+        if actor.actor_type == "tenant":
+            return actor.scopes
+        return tuple(
+            VisibleScope(
+                scope_type=row["scope_type"],
+                organization_id=row["scope_organization_id"],
+                store_id=row["scope_store_id"],
+                department_id=row["scope_department_id"],
+            )
+            for row in PermissionRepository(connection).tenant_scopes(
+                actor.account_id, tenant_id, now,
+            )
+        )
+
+    def _tenant_role_members(
+        self, connection, actor: GovernanceActor, tenant_id: str, role_id: str, now: datetime,
+    ) -> list[dict]:
+        scopes = self._tenant_actor_scopes(connection, actor, tenant_id, now)
+        visible: dict[str, dict] = {}
+        for row in AccessGovernanceRepository(connection).tenant_role_member_rows(
+            tenant_id, role_id, now,
+        ):
+            if _grant_visible(row, scopes):
+                current = visible.get(row["member_id"])
+                if current is None or row["role_version"] > current["role_version"]:
+                    visible[row["member_id"]] = {
+                        key: value for key, value in row.items()
+                        if key not in {
+                            "scope_type", "scope_organization_id", "scope_store_id",
+                            "scope_department_id",
+                        }
+                    }
+        return list(visible.values())
+
+    def _affected_count(
+        self, connection, actor: GovernanceActor, tenant_id: str, role_id: str, now: datetime,
+    ) -> int:
+        return len(self._tenant_role_members(connection, actor, tenant_id, role_id, now))
 
     def _check_target_tenant(
         self, connection, actor: GovernanceActor, tenant_id: str | None, surface: str,
@@ -436,13 +530,40 @@ class AccessGovernanceService:
         )
 
 
-def _action(row: dict) -> PermissionAction:
+def _action(row: dict, forced_surface: str | None = None) -> PermissionAction:
     return PermissionAction(
         code=row["code"], name=row["name"], description=row["description"] or "",
         risk="high" if row["is_high_risk"] else "low",
-        surface="platform" if row["scope_kind"] == "platform" else "tenant_template",
+        surface=forced_surface or (
+            "platform" if row["scope_kind"] == "platform" else "tenant_template"
+        ),
         high_risk=bool(row["is_high_risk"]),
     )
+
+
+def _role_action_surface(surface: str) -> str:
+    return "platform" if surface == "platform" else "tenant_template"
+
+
+def _grant_visible(row: dict, scopes: tuple[VisibleScope, ...]) -> bool:
+    for scope in scopes:
+        if scope.scope_type == "tenant":
+            return True
+        if row["scope_type"] == "tenant":
+            continue
+        if str(scope.organization_id) != str(row["scope_organization_id"]):
+            continue
+        if scope.scope_type == "organization":
+            return True
+        if scope.store_id is None:
+            return True
+        if str(scope.store_id) != str(row["scope_store_id"]):
+            continue
+        if scope.scope_type == "store":
+            return True
+        if scope.department_id is None or str(scope.department_id) == str(row["scope_department_id"]):
+            return True
+    return False
 
 
 def _role(row: dict, surface: str) -> Role:

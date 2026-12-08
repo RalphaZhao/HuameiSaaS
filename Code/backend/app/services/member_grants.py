@@ -83,6 +83,8 @@ class MemberGrantService:
             with self._database.transaction() as connection:
                 actor = self._actor(connection, token, tenant_id, platform)
                 require_action(actor, GRANT_MANAGE)
+                if not idempotency_key:
+                    raise AccessError(428, "IDEMPOTENCY_REQUIRED", "写操作必须提供 Idempotency-Key")
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 repository = MemberGrantRepository(connection)
                 tenant = repository.lock_tenant(tenant_id)
@@ -146,6 +148,8 @@ class MemberGrantService:
             with self._database.transaction() as connection:
                 actor = self._actor(connection, token, tenant_id, platform)
                 require_action(actor, GRANT_MANAGE)
+                if not idempotency_key:
+                    raise AccessError(428, "IDEMPOTENCY_REQUIRED", "写操作必须提供 Idempotency-Key")
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 repository = MemberGrantRepository(connection)
                 tenant = repository.lock_tenant(tenant_id)
@@ -264,7 +268,9 @@ class MemberGrantService:
             store_id = grant["scope_store_id"]
             department_id = grant["scope_department_id"]
             if grant["scope_type"] == "tenant":
-                return True
+                if scope_allows_tenant_global(actor):
+                    return True
+                continue
             if department_id and scope_allows_department_manage(
                 actor, organization_id, store_id, department_id,
             ):

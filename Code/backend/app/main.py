@@ -2,7 +2,10 @@ from fastapi import FastAPI
 
 from app.config import Settings
 from app.database import Database
-from app.routes.access_governance import access_router, platform_router as access_platform_router
+from app.routes.access_governance import (
+    access_router, platform_router as access_platform_router,
+    tenant_role_router as access_tenant_role_router,
+)
 from app.routes.account_governance import router as account_governance_router
 from app.routes.auth import router as auth_router
 from app.routes.health import router as health_router
@@ -52,6 +55,7 @@ def create_app() -> FastAPI:
     app.include_router(account_governance_router)
     app.include_router(access_router)
     app.include_router(access_platform_router)
+    app.include_router(access_tenant_role_router)
     app.include_router(platform_tenant_upstream_router)
     app.include_router(tenant_auth_router)
     app.include_router(tenant_router)

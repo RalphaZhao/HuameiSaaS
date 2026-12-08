@@ -529,7 +529,9 @@ class MemberService:
             return True
         for scope in scopes:
             if scope.scope_type == "tenant":
-                return True
+                if scope_allows_tenant_global(actor):
+                    return True
+                continue
             organization_id, store_id, department_id = (
                 str(scope.organization_id),
                 str(scope.store_id) if scope.store_id else None,
