@@ -128,6 +128,13 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(action_count["total"], 3)
 
+    async def test_migration_revalidates_existing_first_batch_tables(self) -> None:
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM schema_migrations")
+        migrate(self.database)
+        versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
+        self.assertEqual([row["version"] for row in versions], ["001", "002"])
+
     async def test_onboarding_idempotency_conflict_and_audit(self) -> None:
         client = await self.client()
         self.assertTrue((await client.get("/platform/capabilities")).json()["canOnboardTenants"])
