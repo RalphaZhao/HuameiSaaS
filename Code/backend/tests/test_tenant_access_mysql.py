@@ -11,7 +11,10 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 
-from app.cli import assign_platform_role, create_platform_account, issue_tenant_invitation, migrate
+from app.cli import (
+    assign_platform_role, create_platform_account, export_tenant_invitation_token,
+    issue_tenant_invitation, migrate, retry_invitation_outbox,
+)
 from app.database import Database
 from app.main import create_app
 
@@ -39,6 +42,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "HUAMEI_AUTH_ORIGINS": ORIGIN,
             "HUAMEI_INVITATION_DELIVERY_DIR": str(self.delivery_dir),
             "HUAMEI_INVITATION_DELIVERY_PROVIDER": "controlled",
+            "HUAMEI_INVITATION_OUTBOX_KEY": "b3-test-outbox-key-" + secrets.token_hex(16),
         }):
             self.app = create_app()
         self.stack = AsyncExitStack()
@@ -95,6 +99,11 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             transport=ASGITransport(app=self.app), base_url="http://127.0.0.1:8000",
             headers={"Origin": ORIGIN, "User-Agent": "B3 integration client"},
         ))
+
+    def invitation_token(self, invitation_id: str) -> str:
+        return export_tenant_invitation_token(
+            self.database, self.app.state.settings, invitation_id,
+        )
 
     def one(self, sql: str, parameters: tuple = ()) -> dict:
         with self.database.transaction() as connection, connection.cursor() as cursor:
@@ -220,9 +229,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             (409, "IDEMPOTENCY_CONFLICT"),
         )
         invitation_id = body["invitation"]["id"]
-        delivery_file = self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json"
-        self.assertTrue(delivery_file.exists())
-        token = json.loads(delivery_file.read_text(encoding="utf-8"))["token"]
+        token = self.invitation_token(invitation_id)
         invitation = self.one(
             "SELECT token_hash, status FROM tenant_invitations WHERE id = %s", (invitation_id,),
         )
@@ -260,12 +267,12 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "SELECT COUNT(*) AS total FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s",
             (self.tenant_id, body["member"]["id"]),
         )["total"], 1)
-        files_before = len(list(self.delivery_dir.glob("*.json")))
+        outbox_before = self.one("SELECT COUNT(*) AS total FROM tenant_invitation_outbox")["total"]
         duplicate = await self.tenant.post("/tenant/members", json=member_payload, headers={
             "Idempotency-Key": str(uuid4()),
         })
         self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "MEMBER_CONFLICT"))
-        self.assertEqual(len(list(self.delivery_dir.glob("*.json"))), files_before)
+        self.assertEqual(self.one("SELECT COUNT(*) AS total FROM tenant_invitation_outbox")["total"], outbox_before)
         used = await self.tenant.post("/tenant/auth/invitations/activate", json={
             "token": token, "password": self.password,
         })
@@ -275,15 +282,22 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         organizations = await self.tenant.get("/tenant/organizations")
         self.assertEqual(organizations.status_code, 200)
         self.assertEqual({item["id"] for item in organizations.json()["items"]}, {self.initial_org_id})
+        tenant_created_org = await self.tenant.post("/tenant/organizations", json={
+            "code": "TENANT-CREATED-" + secrets.token_hex(3), "name": "Tenant Created Org",
+        })
+        self.assertEqual(tenant_created_org.status_code, 201, tenant_created_org.text)
+        tenant_created_org_id = tenant_created_org.json()["id"]
+        tenant_list = await self.tenant.get("/tenant/organizations")
+        self.assertIn(tenant_created_org_id, {item["id"] for item in tenant_list.json()["items"]})
         second_org = await self.platform.post(
             f"/platform/tenants/{self.tenant_id}/organizations",
-            json={"code": "SECOND-" + secrets.token_hex(3), "name": "第二机构"},
+            json={"code": "SECOND-" + secrets.token_hex(3), "name": "Second Org"},
         )
         self.assertEqual(second_org.status_code, 201, second_org.text)
         second_org_id = second_org.json()["id"]
         tenant_list = await self.tenant.get("/tenant/organizations")
-        self.assertNotIn(second_org_id, {item["id"] for item in tenant_list.json()["items"]})
-        self.assertEqual((await self.tenant.get(f"/tenant/organizations/{second_org_id}")).status_code, 404)
+        self.assertIn(second_org_id, {item["id"] for item in tenant_list.json()["items"]})
+        self.assertEqual((await self.tenant.get(f"/tenant/organizations/{second_org_id}")).status_code, 200)
 
         store = await self.tenant.post("/tenant/stores", json={
             "organizationId": self.initial_org_id, "code": "STORE-B3",
@@ -368,8 +382,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "roleId": role_id, "organizationId": self.initial_org_id,
         }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(created.status_code, 201, created.text)
-        limited_file = self.delivery_dir / f"{self.tenant_id}--{created.json()['invitation']['id']}.json"
-        limited_token = json.loads(limited_file.read_text(encoding="utf-8"))["token"]
+        limited_token = self.invitation_token(created.json()["invitation"]["id"])
         limited_client = await self.client()
         activation = await limited_client.post("/tenant/auth/invitations/activate", json={
             "token": limited_token, "password": self.password,
@@ -397,8 +410,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "contact": "13400000000", "roleId": self.role_id, "organizationId": self.initial_org_id,
         }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(second_admin.status_code, 201, second_admin.text)
-        second_file = self.delivery_dir / f"{self.tenant_id}--{second_admin.json()['invitation']['id']}.json"
-        second_token = json.loads(second_file.read_text(encoding="utf-8"))["token"]
+        second_token = self.invitation_token(second_admin.json()["invitation"]["id"])
         second_client = await self.client()
         self.assertEqual((await second_client.post("/tenant/auth/invitations/activate", json={
             "token": second_token, "password": self.password,
@@ -429,9 +441,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             }, headers={"Idempotency-Key": str(uuid4())})
             self.assertEqual(response.status_code, 201, response.text)
             invitation_id = response.json()["invitation"]["id"]
-            token = json.loads(
-                (self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json").read_text(encoding="utf-8")
-            )["token"]
+            token = self.invitation_token(invitation_id)
             client = await self.client()
             activation = await client.post("/tenant/auth/invitations/activate", json={
                 "token": token, "password": self.password,
@@ -466,6 +476,9 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         department_client = await create_scoped_client(
             "department-scope", self.initial_store_id, self.initial_department_id,
         )
+        self.assertEqual((await department_client.post("/tenant/organizations", json={
+            "code": "DEPT-DENIED-ORG", "name": "Denied",
+        })).status_code, 404)
         store_version = self.one(
             "SELECT version FROM tenant_stores WHERE id = %s", (self.initial_store_id,),
         )["version"]
@@ -541,9 +554,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(second.status_code, 201, second.text)
         second_id = second.json()["member"]["id"]
         second_invitation = second.json()["invitation"]["id"]
-        second_token = json.loads(
-            (self.delivery_dir / f"{self.tenant_id}--{second_invitation}.json").read_text(encoding="utf-8")
-        )["token"]
+        second_token = self.invitation_token(second_invitation)
         second_client = await self.client()
         self.assertEqual((await second_client.post("/tenant/auth/invitations/activate", json={
             "token": second_token, "password": self.password,
@@ -613,6 +624,53 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(platform_workspace.status_code, 200, platform_workspace.text)
         self.assertEqual(platform_workspace.json()["tenant"]["id"], self.tenant_id)
 
+    async def test_invitation_outbox_failure_retry_and_idempotent_state(self) -> None:
+        username = "outbox-" + secrets.token_hex(4)
+        payload = {
+            "username": username, "displayName": "Outbox Member", "contact": "12800000000",
+            "roleId": self.role_id, "organizationId": self.initial_org_id,
+        }
+        key = str(uuid4())
+        member_service = self.app.state.member_service
+        with patch.object(member_service._outbox._delivery, "deliver", side_effect=RuntimeError("provider down")):
+            first = await self.tenant.post(
+                "/tenant/members", json=payload, headers={"Idempotency-Key": key},
+            )
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(first.json()["invitation"]["status"], "pending_delivery")
+        invitation_id = first.json()["invitation"]["id"]
+        self.assertEqual(list(self.delivery_dir.glob("*.json")), [])
+        replay_failed = await self.tenant.post(
+            "/tenant/members", json=payload, headers={"Idempotency-Key": key},
+        )
+        self.assertEqual(replay_failed.status_code, 200, replay_failed.text)
+        self.assertEqual(replay_failed.json()["invitation"]["status"], "pending_delivery")
+        outbox = self.one(
+            "SELECT status, attempts, encrypted_token FROM tenant_invitation_outbox "
+            "WHERE invitation_id = %s", (invitation_id,),
+        )
+        self.assertEqual(outbox["status"], "pending")
+        self.assertGreaterEqual(outbox["attempts"], 1)
+        self.assertTrue(outbox["encrypted_token"])
+        recovered_token = self.invitation_token(invitation_id)
+        self.assertNotIn(recovered_token.encode(), outbox["encrypted_token"])
+
+        delivered = retry_invitation_outbox(
+            self.database, self.app.state.settings, invitation_id,
+        )
+        self.assertTrue(delivered)
+        self.assertEqual(list(self.delivery_dir.glob("*.json")), [])
+        replay_delivered = await self.tenant.post(
+            "/tenant/members", json=payload, headers={"Idempotency-Key": key},
+        )
+        self.assertEqual(replay_delivered.status_code, 200, replay_delivered.text)
+        self.assertEqual(replay_delivered.json()["invitation"]["status"], "pending")
+        self.assertIsNotNone(replay_delivered.json()["invitation"]["deliveredAt"])
+        self.assertNotIn("token", replay_delivered.text.lower())
+        self.assertEqual(self.one(
+            "SELECT status FROM tenant_invitation_outbox WHERE invitation_id = %s", (invitation_id,),
+        )["status"], "delivered")
+
     async def test_invitation_expired_and_revoked(self) -> None:
         async def create_invited(label: str) -> tuple[str, str]:
             username = label + "-" + secrets.token_hex(4)
@@ -622,8 +680,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             }, headers={"Idempotency-Key": str(uuid4())})
             self.assertEqual(response.status_code, 201, response.text)
             invitation_id = response.json()["invitation"]["id"]
-            delivery_file = self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json"
-            return invitation_id, json.loads(delivery_file.read_text(encoding="utf-8"))["token"]
+            return invitation_id, self.invitation_token(invitation_id)
 
         expired_id, expired_token = await create_invited("expired")
         with self.database.transaction() as connection, connection.cursor() as cursor:
