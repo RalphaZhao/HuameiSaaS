@@ -4,6 +4,7 @@ import { HealthPanel } from './HealthPanel'
 import { LoginPage } from './LoginPage'
 import { SessionsPage } from './SessionsPage'
 import { Sidebar } from './Sidebar'
+import { TenantsPage } from './TenantsPage'
 import { ApiError, auth, authError, type Account } from './auth'
 import { groups, homePage, pages, type Page } from './pages'
 
@@ -22,7 +23,7 @@ function readTabs(): Page[] {
 }
 
 export function App() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const [account, setAccount] = useState<Account>()
   const [checking, setChecking] = useState(true)
@@ -58,7 +59,7 @@ export function App() {
       </section>
     </main>
   )
-  if (!account && pathname !== '/login') return <Navigate to="/login" replace state={{ from: pathname }} />
+  if (!account && pathname !== '/login') return <Navigate to="/login" replace state={{ from: pathname, search }} />
   if (!account) return <LoginPage notice={notice} onLogin={(nextAccount) => {
     setNotice('')
     setAccount(nextAccount)
@@ -73,8 +74,8 @@ export function App() {
 
 function PostLoginRedirect() {
   const { state } = useLocation()
-  const target = pages.find(({ path }) => path === state?.from) ?? homePage
-  return <Navigate to={target.path} replace />
+  const target = pages.find(({ path }) => path === state?.from)
+  return <Navigate to={{ pathname: (target ?? homePage).path, search: target && typeof state?.search === 'string' ? state.search : '' }} replace />
 }
 
 function AdminShell({ account, onExpired, onLogout }: {
@@ -154,6 +155,7 @@ function AdminShell({ account, onExpired, onLogout }: {
           <h1>{current.title}</h1>
           {current.name === 'health' && <HealthPanel />}
           {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
+          {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
           {current.name === 'overview' && (
             <section className="panel" aria-labelledby="overview-title">
               <h2 id="overview-title">管理后台</h2>

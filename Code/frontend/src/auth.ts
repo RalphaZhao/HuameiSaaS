@@ -16,25 +16,40 @@ export interface Session {
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string | undefined, message: string) {
     super(message)
+    this.name = 'ApiError'
   }
 }
 
-async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const response = await fetch('/api/auth' + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+function responseField(data: unknown, key: 'code' | 'message'): string | undefined {
+  if (!data || typeof data !== 'object' || !(key in data)) return undefined
+  const value = (data as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch('/api' + path, {
+    ...options,
     credentials: 'same-origin',
     cache: 'no-store',
-    signal,
   })
   if (!response.ok) {
     const data: unknown = await response.json().catch(() => null)
-    const code = data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
-      ? data.code : undefined
-    throw new ApiError(response.status, code, '请求失败，请稍后重试。')
+    throw new ApiError(
+      response.status,
+      responseField(data, 'code'),
+      responseField(data, 'message') ?? '请求失败，请稍后重试。',
+    )
   }
-  return response.status === 204 ? undefined as T : response.json()
+  return response.status === 204 ? undefined as T : response.json() as Promise<T>
+}
+
+function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  return apiRequest<T>('/auth' + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  })
 }
 
 export const auth = {
