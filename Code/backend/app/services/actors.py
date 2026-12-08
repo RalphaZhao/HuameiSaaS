@@ -23,7 +23,7 @@ def resolve_tenant_actor(
 
 
 def resolve_platform_actor(connection, token: str | None, tenant_id: str) -> ActorContext:
-    account, _, now = AuthService.require_session(AuthRepository(connection), token)
+    account, session_id, now = AuthService.require_session(AuthRepository(connection), token)
     repository = PermissionRepository(connection)
     actions = repository.tenant_actions(account["id"], tenant_id, now)
     if PLATFORM_READ not in actions:
@@ -45,5 +45,5 @@ def resolve_platform_actor(connection, token: str | None, tenant_id: str) -> Act
         actor_type="platform", tenant_id=tenant_id, actor_id=account["id"],
         account_id=account["id"], member_id=None, actions=frozenset(actions),
         scopes=scopes, unrestricted=False, username=account["username"],
-        display_name=account["display_name"],
+        display_name=account["display_name"], session_id=session_id,
     )

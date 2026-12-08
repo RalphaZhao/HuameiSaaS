@@ -19,7 +19,7 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "app" / "database" / "migrati
 
 @skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
 class GovernanceMigrationMySQLTests(TestCase):
-    def test_old_008_upgrades_to_011_and_reruns(self) -> None:
+    def test_old_008_upgrades_to_015_and_reruns(self) -> None:
         base_database = Database(TEST_URL)
         database_name = "huamei_b4_upgrade_" + secrets.token_hex(6)
         parsed = urlsplit(TEST_URL)
@@ -57,19 +57,19 @@ class GovernanceMigrationMySQLTests(TestCase):
             with temporary.transaction() as connection, connection.cursor() as cursor:
                 cursor.execute("SELECT version, checksum FROM schema_migrations ORDER BY version")
                 first = list(cursor.fetchall())
-                self.assertEqual([row["version"] for row in first], [f"{i:03d}" for i in range(1, 12)])
+                self.assertEqual([row["version"] for row in first], [f"{i:03d}" for i in range(1, 16)])
                 cursor.execute(
                     "SELECT contact, version, auth_epoch FROM platform_accounts WHERE id = %s",
                     (account_id,),
                 )
-                self.assertEqual(cursor.fetchone(), {"contact": "", "version": 1, "auth_epoch": 1})
+                self.assertEqual(cursor.fetchone(), {"contact": "", "version": 1, "auth_epoch": 2})
                 cursor.execute(
                     "SELECT binding.role_version, role.version AS current_version "
                     "FROM platform_account_role_bindings AS binding JOIN platform_roles AS role "
                     "ON role.id = binding.role_id WHERE binding.id = %s",
                     (binding_id,),
                 )
-                self.assertEqual(cursor.fetchone(), {"role_version": 1, "current_version": 1})
+                self.assertEqual(cursor.fetchone(), {"role_version": 2, "current_version": 2})
                 cursor.execute("SELECT COUNT(*) AS total FROM role_versions")
                 self.assertGreaterEqual(cursor.fetchone()["total"], 4)
             migrate(temporary)
@@ -82,13 +82,19 @@ class GovernanceMigrationMySQLTests(TestCase):
                     "('role_versions', 'role_version_actions', 'access_role_revision_previews')",
                 )
                 self.assertEqual(cursor.fetchone()["total"], 3)
+                cursor.execute(
+                    "SELECT COUNT(*) AS total FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN "
+                    "('security_policies','reauth_challenges','password_recovery_requests','export_jobs')",
+                )
+                self.assertEqual(cursor.fetchone()["total"], 4)
         finally:
             with base_database.connect() as connection, connection.cursor() as cursor:
                 cursor.execute(f"DROP DATABASE IF EXISTS `{database_name}`")
                 connection.commit()
 
 
-    def test_old_010_upgrades_to_011_and_repairs_tenant_admin_action(self) -> None:
+    def test_old_010_upgrades_to_015_and_repairs_tenant_admin_action(self) -> None:
         base_database = Database(TEST_URL)
         database_name = "huamei_b4_010_" + secrets.token_hex(6)
         parsed = urlsplit(TEST_URL)
@@ -148,19 +154,19 @@ class GovernanceMigrationMySQLTests(TestCase):
                 )
                 self.assertEqual(cursor.fetchone()["total"], 1)
                 cursor.execute("SELECT version FROM tenant_roles WHERE id = %s", (role_id,))
-                self.assertEqual(cursor.fetchone()["version"], 2)
+                self.assertEqual(cursor.fetchone()["version"], 3)
                 cursor.execute(
                     "SELECT COUNT(*) AS total FROM role_versions AS version_row "
                     "JOIN role_version_actions AS version_action "
                     "ON version_action.role_version_id = version_row.id "
                     "JOIN permission_actions AS action ON action.id = version_action.action_id "
-                    "WHERE version_row.role_id = %s AND version_row.version = 2 "
-                    "AND action.code = 'access.effective.check'",
+                    "WHERE version_row.role_id = %s AND version_row.version = 3 "
+                    "AND action.code IN ('access.effective.check', 'tenant.security.policy.manage')",
                     (role_id,),
                 )
-                self.assertEqual(cursor.fetchone()["total"], 1)
+                self.assertEqual(cursor.fetchone()["total"], 2)
                 cursor.execute("SELECT version FROM schema_migrations ORDER BY version")
-                self.assertEqual([row["version"] for row in cursor.fetchall()], [f"{i:03d}" for i in range(1, 12)])
+                self.assertEqual([row["version"] for row in cursor.fetchall()], [f"{i:03d}" for i in range(1, 16)])
                 cursor.execute(
                     "SELECT COUNT(*) AS total FROM information_schema.STATISTICS WHERE "
                     "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'platform_account_role_bindings' "

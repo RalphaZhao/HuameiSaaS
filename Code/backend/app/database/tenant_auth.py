@@ -10,21 +10,24 @@ class TenantAuthRepository:
 
     def lock_login_limit(self, login_key: bytes, now: datetime) -> dict:
         self._write(
-            "INSERT INTO tenant_login_limits VALUES (%s, %s, 0) "
+            "INSERT INTO tenant_login_limits (login_key, window_started_at, failure_count) VALUES (%s, %s, 0) "
             "ON DUPLICATE KEY UPDATE failure_count = failure_count",
             (login_key, now),
         )
         return self._one(
-            "SELECT window_started_at, failure_count FROM tenant_login_limits "
+            "SELECT window_started_at, failure_count, locked_until FROM tenant_login_limits "
             "WHERE login_key = %s FOR UPDATE",
             (login_key,),
         )
 
-    def save_login_limit(self, login_key: bytes, start: datetime, count: int) -> None:
+    def save_login_limit(
+        self, login_key: bytes, start: datetime, count: int,
+        locked_until: datetime | None = None,
+    ) -> None:
         self._write(
-            "UPDATE tenant_login_limits SET window_started_at = %s, failure_count = %s "
-            "WHERE login_key = %s",
-            (start, count, login_key),
+            "UPDATE tenant_login_limits SET window_started_at = %s, failure_count = %s, "
+            "locked_until = %s WHERE login_key = %s",
+            (start, count, locked_until, login_key),
         )
 
     def find_login_member(self, tenant_code: str, username: str) -> dict | None:
@@ -53,12 +56,14 @@ class TenantAuthRepository:
     def create_session(
         self, session_id: str, tenant_id: str, member_id: str, token_hash: bytes,
         user_agent: str | None, now: datetime, expires_at: datetime, auth_epoch: int,
+        policy_version: int,
     ) -> None:
         self._write(
             "INSERT INTO tenant_sessions "
-            "(id, tenant_id, member_id, token_hash, user_agent, created_at, last_seen_at, expires_at, auth_epoch) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (session_id, tenant_id, member_id, token_hash, user_agent, now, now, expires_at, auth_epoch),
+            "(id, tenant_id, member_id, token_hash, user_agent, created_at, last_seen_at, expires_at, "
+            "auth_epoch, policy_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (session_id, tenant_id, member_id, token_hash, user_agent, now, now, expires_at,
+             auth_epoch, policy_version),
         )
 
     def find_session_owner(self, token_hash: bytes) -> dict | None:
@@ -76,8 +81,9 @@ class TenantAuthRepository:
 
     def find_owned_session(self, tenant_id: str, member_id: str, session_id: str) -> dict | None:
         return self._one(
-            "SELECT id, tenant_id, member_id, last_seen_at, expires_at, revoked_at, auth_epoch "
-            "FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s AND id = %s",
+            "SELECT id, tenant_id, member_id, created_at, last_seen_at, expires_at, revoked_at, "
+            "auth_epoch, policy_version FROM tenant_sessions "
+            "WHERE tenant_id = %s AND member_id = %s AND id = %s",
             (tenant_id, member_id, session_id),
         )
 
@@ -86,10 +92,11 @@ class TenantAuthRepository:
 
     def list_sessions(self, tenant_id: str, member_id: str, now: datetime, idle_since: datetime) -> list[dict]:
         return self._all(
-            "SELECT id, created_at, last_seen_at, expires_at, user_agent FROM tenant_sessions "
-            "WHERE tenant_id = %s AND member_id = %s AND revoked_at IS NULL AND expires_at > %s "
-            "AND last_seen_at > %s ORDER BY last_seen_at DESC, id DESC",
-            (tenant_id, member_id, now, idle_since),
+            "SELECT id, created_at, last_seen_at, expires_at, user_agent, policy_version "
+            "FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s "
+            "AND revoked_at IS NULL AND last_seen_at > %s "
+            "ORDER BY last_seen_at DESC, id DESC",
+            (tenant_id, member_id, idle_since),
         )
 
     def revoke_session(self, session_id: str, now: datetime) -> None:
@@ -192,18 +199,30 @@ class TenantAuthRepository:
         actor_account_id: str | None, tenant_id: str | None, action: str,
         target_type: str, target_id: str, outcome: str, now: datetime, *,
         reason: str | None = None, before: dict[str, Any] | None = None,
-        after: dict[str, Any] | None = None,
+        after: dict[str, Any] | None = None, role_versions: list[int] | None = None,
+        authorization_snapshot: dict[str, Any] | None = None,
+        policy_version: int | None = None,
     ) -> None:
         import json
+        snapshot_status = (
+            "missing" if before is None and after is None
+            else "partial" if before is None or after is None else "complete"
+        )
         self._write(
             "INSERT INTO audit_events "
             "(request_id, actor_type, actor_member_id, actor_account_id, tenant_id, action, "
-            "target_type, target_id, outcome, reason, before_data, after_data, happened_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "target_type, target_id, outcome, reason, before_data, after_data, happened_at, "
+            "snapshot_status, role_versions, authorization_snapshot, policy_version) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (request_id, actor_type, actor_member_id, actor_account_id, tenant_id, action,
              target_type, target_id, outcome, reason,
              json.dumps(before, ensure_ascii=False) if before is not None else None,
-             json.dumps(after, ensure_ascii=False) if after is not None else None, now),
+             json.dumps(after, ensure_ascii=False) if after is not None else None, now,
+             snapshot_status,
+             json.dumps(role_versions, ensure_ascii=False) if role_versions is not None else None,
+             json.dumps(authorization_snapshot, ensure_ascii=False)
+             if authorization_snapshot is not None else None,
+             policy_version),
         )
 
     def _one(self, sql: str, parameters: tuple) -> dict | None:

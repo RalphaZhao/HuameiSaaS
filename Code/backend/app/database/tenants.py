@@ -149,6 +149,7 @@ class TenantRepository:
             f"SELECT %s, %s, id FROM permission_actions WHERE code IN ({placeholders})",
             (tenant_id, role_id, *action_codes),
         )
+        self._write("SET SESSION group_concat_max_len = 1000000", ())
         self._write(
             "INSERT INTO role_versions "
             "(id, role_type, role_id, tenant_id, surface, version, code, name, description, "

@@ -257,13 +257,14 @@ class AccountGovernanceRepository:
         self, record_id: str, account_id: str, key: str, operation: str,
         digest: bytes, now: datetime,
     ) -> dict:
-        self._write(
-            "INSERT INTO platform_idempotency_records "
-            "(id, account_id, idempotency_key, operation, request_digest, status, created_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'processing', %s) "
-            "ON DUPLICATE KEY UPDATE id = id",
-            (record_id, account_id, key, operation, digest, now),
-        )
+        with self._connection.cursor() as cursor:
+            inserted = cursor.execute(
+                "INSERT INTO platform_idempotency_records "
+                "(id, account_id, idempotency_key, operation, request_digest, status, created_at) "
+                "VALUES (%s, %s, %s, %s, %s, 'processing', %s) "
+                "ON DUPLICATE KEY UPDATE id = id",
+                (record_id, account_id, key, operation, digest, now),
+            )
         row = self._one(
             "SELECT id, operation, request_digest, status, response_status, response_body "
             "FROM platform_idempotency_records WHERE account_id = %s AND idempotency_key = %s FOR UPDATE",
@@ -271,6 +272,7 @@ class AccountGovernanceRepository:
         )
         if row is None:
             raise RuntimeError("平台幂等记录写入失败")
+        row["created"] = inserted == 1
         return row
 
     def complete_idempotency(

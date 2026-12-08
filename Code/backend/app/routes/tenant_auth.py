@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Cookie, Depends, Request, Response
+from fastapi import APIRouter, Cookie, Depends, Header, Request, Response
 
 from app.models.access import (
     InvitationActivateRequest,
@@ -37,8 +37,10 @@ router = APIRouter(prefix="/tenant/auth", route_class=AccessRoute, tags=["租户
 def login(
     data: TenantLoginRequest, request: Request, response: Response, service: Service,
 ) -> TenantAccessResponse:
-    result, token = service.login(data, request.headers.get("user-agent"), request.state.request_id)
-    _set_cookie(request, response, token)
+    result, token, max_age = service.login(
+        data, request.headers.get("user-agent"), request.state.request_id,
+    )
+    _set_cookie(request, response, token, max_age)
     return result
 
 
@@ -55,9 +57,14 @@ def sessions(service: Service, token: SessionToken = None) -> TenantSessionsResp
 @router.post("/sessions/{session_id}/revoke", status_code=204)
 def revoke(
     session_id: UUID, data: RevokeRequest, request: Request, response: Response,
-    service: Service, token: SessionToken = None,
+    service: Service,
+    proof: Annotated[str | None, Header(alias="X-Reauth-Proof")] = None,
+    token: SessionToken = None,
 ) -> Response:
-    if service.revoke(token, str(session_id), data.reason, request.state.request_id):
+    if service.revoke(
+        token, str(session_id), data.reason, proof, request.state.request_id,
+        request.method, request.url.path,
+    ):
         _clear_cookie(request, response)
     response.status_code = 204
     return response
@@ -85,16 +92,18 @@ def verify_invitation(
 def activate_invitation(
     data: InvitationActivateRequest, request: Request, response: Response, service: Service,
 ) -> TenantAccessResponse:
-    result, token = service.activate(
+    result, token, max_age = service.activate(
         data, request.headers.get("user-agent"), request.state.request_id,
     )
-    _set_cookie(request, response, token)
+    _set_cookie(request, response, token, max_age)
     return result
 
 
-def _set_cookie(request: Request, response: Response, token: str) -> None:
+def _set_cookie(
+    request: Request, response: Response, token: str, max_age: int,
+) -> None:
     response.set_cookie(
-        COOKIE, token, max_age=int(SESSION_LIFETIME.total_seconds()),
+        COOKIE, token, max_age=max_age,
         secure=request.app.state.settings.auth_cookie_secure, httponly=True, samesite="strict",
     )
 

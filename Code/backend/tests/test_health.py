@@ -1,4 +1,5 @@
 import os
+from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
@@ -12,27 +13,36 @@ class HealthTests(IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"HUAMEI_INVITATION_DELIVERY_PROVIDER": "controlled"}, clear=False):
             os.environ.pop("HUAMEI_INVITATION_OUTBOX_KEY", None)
             os.environ.pop("HUAMEI_MYSQL_URL", None)
+            os.environ.pop("HUAMEI_RECOVERY_OUTBOX_KEY", None)
+            os.environ.pop("HUAMEI_RECOVERY_DELIVERY_DIR", None)
             configured_app = create_app()
         async with AsyncClient(
             transport=ASGITransport(app=configured_app), base_url="http://testserver",
         ) as client:
             response = await client.get("/health")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "invitationDeliveryReady": False})
+        self.assertEqual(response.json(), {"status": "ok", "invitationDeliveryReady": False, "recoveryDeliveryReady": False})
 
     async def test_health_reports_invitation_delivery_ready_with_isolated_key(self) -> None:
-        with patch.dict(os.environ, {
-            "HUAMEI_INVITATION_DELIVERY_PROVIDER": "controlled",
-            "HUAMEI_INVITATION_OUTBOX_KEY": "isolated-health-test-key",
-        }, clear=False):
-            os.environ.pop("HUAMEI_MYSQL_URL", None)
-            configured_app = create_app()
-        async with AsyncClient(
-            transport=ASGITransport(app=configured_app), base_url="http://testserver",
-        ) as client:
-            response = await client.get("/health")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "invitationDeliveryReady": True})
+        with TemporaryDirectory() as recovery_dir:
+            with patch.dict(os.environ, {
+                "HUAMEI_INVITATION_DELIVERY_PROVIDER": "controlled",
+                "HUAMEI_INVITATION_OUTBOX_KEY": "isolated-health-test-key",
+                "HUAMEI_RECOVERY_PROVIDER": "manual",
+                "HUAMEI_RECOVERY_DELIVERY_DIR": recovery_dir,
+                "HUAMEI_RECOVERY_OUTBOX_KEY": "isolated-recovery-test-key",
+            }, clear=False):
+                os.environ.pop("HUAMEI_MYSQL_URL", None)
+                configured_app = create_app()
+            async with AsyncClient(
+                transport=ASGITransport(app=configured_app), base_url="http://testserver",
+            ) as client:
+                response = await client.get("/health")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {
+                "status": "ok", "invitationDeliveryReady": True,
+                "recoveryDeliveryReady": True,
+            })
 
     def test_application_loads_environment_configuration(self) -> None:
         with patch.dict(os.environ, {"HUAMEI_APP_NAME": "测试管理后台"}, clear=False):

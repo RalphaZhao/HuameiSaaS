@@ -15,6 +15,8 @@ from app.database.migration import migrate
 from app.models.auth import Username
 from app.services.access import AccessError
 from app.services.auth import PASSWORDS
+from app.services.production import validate_production
+from app.services.recovery_outbox import RecoveryOutboxService
 from app.services.tenant_control import TenantControlService
 
 
@@ -66,6 +68,14 @@ def export_tenant_invitation_token(
     return TenantControlService(database).export_invitation_token(settings, invitation_id)
 
 
+def retry_recovery_outbox(
+    database: Database, settings: Settings, recovery_request_id: str,
+) -> bool:
+    return RecoveryOutboxService(database, settings).attempt(
+        recovery_request_id, str(uuid4()),
+    )
+
+
 def assign_tenant_admin_scope(database: Database, tenant_code: str, username: str) -> dict:
     return TenantControlService(database).assign_tenant_admin_scope(tenant_code, username)
 
@@ -74,6 +84,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="华美 SaaS 数据库管理")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="创建当前业务版本的数据库表")
+    production_check = commands.add_parser("production-check", help="校验生产环境安全门禁")
+    production_check.add_argument("--strict", action="store_true")
     account = commands.add_parser("create-platform-account", help="创建一个平台账号")
     account.add_argument("--username", required=True)
     account.add_argument("--display-name", required=True)
@@ -92,9 +104,15 @@ def main() -> int:
     retry.add_argument("--invitation-id", required=True)
     export_token = commands.add_parser("export-invitation-token", help="受控导出加密 outbox 邀请令牌")
     export_token.add_argument("--invitation-id", required=True)
+    recovery_retry = commands.add_parser("retry-recovery-outbox", help="重试密码找回受控投递")
+    recovery_retry.add_argument("--request-id", required=True)
     args = parser.parse_args()
     try:
         settings = Settings()
+        if args.command == "production-check":
+            validate_production(settings, strict=args.strict)
+            print("生产安全门禁通过")
+            return 0
         if settings.mysql_url is None:
             raise ValueError("请先设置 HUAMEI_MYSQL_URL")
         database = Database(settings.mysql_url.get_secret_value())
@@ -121,6 +139,9 @@ def main() -> int:
             print("邀请投递完成" if delivered else "邀请仍待重试")
         elif args.command == "export-invitation-token":
             print(export_tenant_invitation_token(database, settings, args.invitation_id))
+        elif args.command == "retry-recovery-outbox":
+            delivered = retry_recovery_outbox(database, settings, args.request_id)
+            print("找回投递完成" if delivered else "找回仍待重试")
         else:
             metadata, token = issue_tenant_invitation(database, args.invitation_id, args.note)
             print(json.dumps(metadata, ensure_ascii=False))

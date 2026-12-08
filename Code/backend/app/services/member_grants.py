@@ -131,6 +131,8 @@ class MemberGrantService:
                         connection, request_id, actor, operation, target_id, tenant_id, "success", now,
                         reason=data.reason, before=before,
                         after=result.model_dump(mode="json", by_alias=True),
+                        role_versions=_grant_role_versions(result),
+                        authorization_snapshot=_grant_snapshot(result),
                     )
                     self._complete(connection, actor, tenant_id, idempotency_key, operation, 200, result, now)
                     return result, False
@@ -222,6 +224,8 @@ class MemberGrantService:
                     connection, request_id, actor, operation, target_id, tenant_id, "success", now,
                     reason=drafts[0].basis, before=before,
                     after=result.model_dump(mode="json", by_alias=True),
+                    role_versions=_grant_role_versions(result),
+                    authorization_snapshot=_grant_snapshot(result),
                 )
                 self._complete(connection, actor, tenant_id, idempotency_key, operation, 200, result, now)
                 return result, False
@@ -377,11 +381,14 @@ class MemberGrantService:
         self, connection, request_id: str, actor: ActorContext, action: str, target_id: str,
         tenant_id: str, outcome: str, now: datetime, *, reason: str | None = None,
         before: dict | None = None, after: dict | None = None,
+        role_versions: list[int] | None = None,
+        authorization_snapshot: dict | None = None,
     ) -> None:
         TenantAuthRepository(connection).audit(
             request_id, actor.actor_type, actor.member_id, actor.account_id, tenant_id,
             action, "member_grant", target_id, outcome, now, reason=reason[:500] if reason else None,
-            before=before, after=after,
+            before=before, after=after, role_versions=role_versions,
+            authorization_snapshot=authorization_snapshot,
         )
 
     def _record_rejection(
@@ -408,3 +415,28 @@ def _request_digest(
             "grantId": grant_id, "body": body,
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).digest()
+
+def _grant_role_versions(bundle: GrantBundle) -> list[int]:
+    return sorted({grant.role.version for grant in bundle.grants})
+
+
+def _grant_snapshot(bundle: GrantBundle) -> dict:
+    return {
+        "memberId": str(bundle.member_id),
+        "grantRevision": bundle.grant_revision,
+        "grants": [
+            {
+                "grantId": str(grant.id),
+                "roleId": str(grant.role.id),
+                "roleVersion": grant.role.version,
+                "scopeType": grant.scope_type,
+                "organizationId": str(grant.organization_id) if grant.organization_id else None,
+                "storeId": str(grant.store_id) if grant.store_id else None,
+                "departmentId": str(grant.department_id) if grant.department_id else None,
+                "startsAt": grant.starts_at.isoformat(),
+                "endsAt": grant.ends_at.isoformat(),
+                "status": grant.status,
+            }
+            for grant in bundle.grants
+        ],
+    }

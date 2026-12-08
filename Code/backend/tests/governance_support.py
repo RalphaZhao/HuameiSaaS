@@ -162,3 +162,18 @@ class GovernanceMySQLBase(IsolatedAsyncioTestCase):
     def grant_period(self, *, days_from: int = -1, days_to: int = 30) -> tuple[str, str]:
         start = datetime.now(UTC) + timedelta(days=days_from)
         return start.isoformat(), (start + timedelta(days=days_to)).isoformat()
+    async def reauth_proof(
+        self, client: AsyncClient, surface: str, action: str, resource_type: str,
+        resource_id: str, resource_version: int | None = None,
+    ) -> str:
+        challenge = await client.post("/auth/reauth/challenges", json={
+            "surface": surface, "action": action, "resourceType": resource_type,
+            "resourceId": resource_id, "resourceVersion": resource_version,
+        })
+        self.assertEqual(challenge.status_code, 201, challenge.text)
+        verified = await client.post(
+            f'/auth/reauth/challenges/{challenge.json()["id"]}/verify',
+            json={"challengeId": challenge.json()["id"], "password": self.password},
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        return verified.json()["proof"]

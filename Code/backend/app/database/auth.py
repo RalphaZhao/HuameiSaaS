@@ -9,21 +9,24 @@ class AuthRepository:
 
     def lock_login_limit(self, username_hash: bytes, now: datetime) -> dict:
         self._write(
-            "INSERT INTO platform_login_limits VALUES (%s, %s, 0) "
+            "INSERT INTO platform_login_limits (username_hash, window_started_at, failure_count) VALUES (%s, %s, 0) "
             "ON DUPLICATE KEY UPDATE failure_count = failure_count",
             (username_hash, now),
         )
         return self._one(
-            "SELECT window_started_at, failure_count FROM platform_login_limits "
+            "SELECT window_started_at, failure_count, locked_until FROM platform_login_limits "
             "WHERE username_hash = %s FOR UPDATE",
             (username_hash,),
         )
 
-    def save_login_limit(self, username_hash: bytes, start: datetime, count: int) -> None:
+    def save_login_limit(
+        self, username_hash: bytes, start: datetime, count: int,
+        locked_until: datetime | None = None,
+    ) -> None:
         self._write(
-            "UPDATE platform_login_limits SET window_started_at = %s, failure_count = %s "
-            "WHERE username_hash = %s",
-            (start, count, username_hash),
+            "UPDATE platform_login_limits SET window_started_at = %s, failure_count = %s, "
+            "locked_until = %s WHERE username_hash = %s",
+            (start, count, locked_until, username_hash),
         )
 
     def find_login_account(self, username: str) -> dict | None:
@@ -49,12 +52,13 @@ class AuthRepository:
 
     def create_session(self, session_id: str, account_id: str, token_hash: bytes,
                        agent: str | None, now: datetime, expires_at: datetime,
-                       auth_epoch: int) -> None:
+                       auth_epoch: int, policy_version: int) -> None:
         self._write(
             "INSERT INTO platform_sessions "
-            "(id, account_id, token_hash, user_agent, created_at, last_seen_at, expires_at, auth_epoch) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (session_id, account_id, token_hash, agent, now, now, expires_at, auth_epoch),
+            "(id, account_id, token_hash, user_agent, created_at, last_seen_at, expires_at, "
+            "auth_epoch, policy_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (session_id, account_id, token_hash, agent, now, now, expires_at,
+             auth_epoch, policy_version),
         )
 
     def session_owner(self, token_hash: bytes) -> dict | None:
@@ -72,7 +76,8 @@ class AuthRepository:
 
     def find_owned_session(self, account_id: str, session_id: str) -> dict | None:
         return self._one(
-            "SELECT id, last_seen_at, expires_at, revoked_at, auth_epoch FROM platform_sessions "
+            "SELECT id, created_at, last_seen_at, expires_at, revoked_at, auth_epoch, "
+            "policy_version FROM platform_sessions "
             "WHERE account_id = %s AND id = %s",
             (account_id, session_id),
         )
@@ -83,10 +88,10 @@ class AuthRepository:
     def list_sessions(self, account_id: str, now: datetime, idle_since: datetime) -> list[dict]:
         with self._connection.cursor() as cursor:
             cursor.execute(
-                "SELECT id, created_at, last_seen_at, expires_at, user_agent FROM platform_sessions "
-                "WHERE account_id = %s AND revoked_at IS NULL AND expires_at > %s "
+                "SELECT id, created_at, last_seen_at, expires_at, user_agent, policy_version "
+                "FROM platform_sessions WHERE account_id = %s AND revoked_at IS NULL "
                 "AND last_seen_at > %s ORDER BY last_seen_at DESC, id DESC",
-                (account_id, now, idle_since),
+                (account_id, idle_since),
             )
             return list(cursor.fetchall())
 

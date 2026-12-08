@@ -9,6 +9,7 @@ import pymysql
 from app.database import Database
 from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
+from app.database.security_policies import SecurityPolicyRepository
 from app.database.tenants import TenantRepository
 from app.models.tenants import (
     CapabilitiesResponse,
@@ -188,6 +189,7 @@ class TenantService:
                     tenant["contactPhone"], data.tenant.valid_from, data.tenant.valid_until,
                     account["id"], now,
                 )
+                SecurityPolicyRepository(connection).ensure_tenant_policy(tenant_id, account["id"], now)
                 repo.create_organization(
                     organization_id, tenant_id, organization["code"],
                     normalize_code(organization["code"]), organization["name"], now,

@@ -34,6 +34,12 @@ ACCESS_ROLE_MANAGE = "access.role.manage"
 ACCESS_EFFECTIVE_CHECK = "access.effective.check"
 TENANT_MEMBER_GRANT_READ = "tenant.member.grant.read"
 TENANT_MEMBER_GRANT_MANAGE = "tenant.member.grant.manage"
+TENANT_SECURITY_POLICY_READ = "tenant.security.policy.read"
+TENANT_SECURITY_POLICY_MANAGE = "tenant.security.policy.manage"
+TENANT_SESSION_MANAGE = "tenant.session.manage"
+TENANT_AUDIT_READ = "tenant.audit.read"
+TENANT_AUDIT_EXPORT = "tenant.audit.export"
+TENANT_RECOVERY_MANAGE = "tenant.recovery.manage"
 TENANT_ADMIN_ACTIONS = (
     TENANT_MEMBER_READ,
     "tenant.member.manage",
@@ -60,6 +66,12 @@ TENANT_ADMIN_ACTIONS = (
     ACCESS_EFFECTIVE_CHECK,
     TENANT_MEMBER_GRANT_READ,
     TENANT_MEMBER_GRANT_MANAGE,
+    TENANT_SECURITY_POLICY_READ,
+    TENANT_SECURITY_POLICY_MANAGE,
+    TENANT_SESSION_MANAGE,
+    TENANT_AUDIT_READ,
+    TENANT_AUDIT_EXPORT,
+    TENANT_RECOVERY_MANAGE,
 )
 
 TENANT_TRANSITIONS: dict[str, frozenset[str]] = {

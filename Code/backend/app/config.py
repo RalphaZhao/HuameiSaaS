@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr, field_validator
@@ -10,7 +12,16 @@ class Settings(BaseSettings):
     app_name: str = "华美 SaaS 管理后台"
     mysql_url: SecretStr | None = None
     auth_origins: str = "http://127.0.0.1:5173"
+    env: str = "development"
     auth_cookie_secure: bool = True
+    demo_mode: bool = False
+    fixed_credentials_enabled: bool = False
+    sample_restore_enabled: bool = False
+    export_dir: str | None = None
+    recovery_enabled: bool = True
+    recovery_provider: str = "manual"
+    recovery_delivery_dir: str | None = None
+    recovery_outbox_key: SecretStr | None = None
     invitation_delivery_provider: str = "controlled"
     invitation_delivery_dir: str | None = None
     invitation_outbox_key: SecretStr | None = None
@@ -34,6 +45,10 @@ class Settings(BaseSettings):
         return ",".join(origin.strip() for origin in origins)
 
     @property
+    def environment(self) -> str:
+        return self.env
+
+    @property
     def allowed_auth_origins(self) -> frozenset[str]:
         return frozenset(self.auth_origins.split(","))
 
@@ -42,3 +57,12 @@ class Settings(BaseSettings):
         if self.invitation_delivery_provider != "controlled":
             return False
         return self.invitation_outbox_key is not None
+
+    @property
+    def recovery_delivery_ready(self) -> bool:
+        if not self.recovery_enabled or self.recovery_provider != "manual":
+            return False
+        if self.recovery_outbox_key is None or not self.recovery_delivery_dir:
+            return False
+        root = Path(self.recovery_delivery_dir).expanduser()
+        return root.is_dir() and os.access(root, os.W_OK)

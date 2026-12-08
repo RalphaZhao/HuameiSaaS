@@ -51,6 +51,21 @@ class AuthMySQLTests(IsolatedAsyncioTestCase):
             "password": self.password,
         })
 
+    async def reauth_proof(
+        self, client: AsyncClient, action: str, resource_type: str, resource_id: str,
+    ) -> str:
+        challenge = await client.post("/auth/reauth/challenges", json={
+            "surface": "platform", "action": action, "resourceType": resource_type,
+            "resourceId": resource_id,
+        })
+        self.assertEqual(challenge.status_code, 201, challenge.text)
+        verified = await client.post(
+            f'/auth/reauth/challenges/{challenge.json()["id"]}/verify',
+            json={"challengeId": challenge.json()["id"], "password": self.password},
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        return verified.json()["proof"]
+
     async def test_origin_json_validation_and_secure_cookie(self) -> None:
         client = await self.client()
         path = "/auth/platform/login"
@@ -80,11 +95,23 @@ class AuthMySQLTests(IsolatedAsyncioTestCase):
         second_id = next(
             row["id"] for row in (await first.get("/auth/sessions")).json()["items"] if not row["current"]
         )
-        response = await first.post(f"/auth/sessions/{other_id}/revoke", json={"reason": "越权校验"})
+        proof = await self.reauth_proof(
+            first, "platform.session.revoke", "platform_session", other_id,
+        )
+        response = await first.post(
+            f"/auth/sessions/{other_id}/revoke", json={"reason": "越权校验"},
+            headers={"X-Reauth-Proof": proof},
+        )
         self.assertEqual((response.status_code, response.json()["code"]), (404, "SESSION_NOT_FOUND"))
         self.assertEqual((await other.get("/auth/me")).status_code, 200)
         for _ in range(2):
-            response = await first.post(f"/auth/sessions/{second_id}/revoke", json={"reason": "离线设备"})
+            proof = await self.reauth_proof(
+                first, "platform.session.revoke", "platform_session", second_id,
+            )
+            response = await first.post(
+                f"/auth/sessions/{second_id}/revoke", json={"reason": "离线设备"},
+                headers={"X-Reauth-Proof": proof},
+            )
             self.assertEqual(response.status_code, 204)
         response = await second.get("/auth/me")
         self.assertEqual((response.status_code, response.json()["code"]), (401, "UNAUTHENTICATED"))
@@ -92,7 +119,13 @@ class AuthMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(sessions), 1)
         self.assertTrue(sessions[0]["current"])
         self.assertTrue(sessions[0]["createdAt"].endswith("Z"))
-        response = await first.post(f'/auth/sessions/{sessions[0]["id"]}/revoke', json={"reason": "当前设备"})
+        proof = await self.reauth_proof(
+            first, "platform.session.revoke", "platform_session", sessions[0]["id"],
+        )
+        response = await first.post(
+            f'/auth/sessions/{sessions[0]["id"]}/revoke', json={"reason": "当前设备"},
+            headers={"X-Reauth-Proof": proof},
+        )
         self.assertEqual(response.status_code, 204)
         self.assertNotIn(COOKIE, first.cookies)
         self.assertEqual((await first.post("/auth/logout", json={})).status_code, 204)
@@ -103,7 +136,18 @@ class AuthMySQLTests(IsolatedAsyncioTestCase):
                 (owner["id"],),
             )
             self.assertEqual([(row["outcome"], row["reason"]) for row in cursor.fetchall()],
-                             [("denied", "越权校验"), ("success", "离线设备"), ("success", "当前设备")])
+                             [("success", "离线设备"), ("success", "当前设备")])
+            cursor.execute(
+                "SELECT outcome, reason, action, target_type, target_id FROM audit_events "
+                "WHERE actor_account_id = %s AND action = 'platform.session.revoke' "
+                "ORDER BY id DESC LIMIT 1",
+                (owner["id"],),
+            )
+            denied = cursor.fetchone()
+            self.assertEqual(
+                (denied["outcome"], denied["reason"], denied["target_type"], denied["target_id"]),
+                ("denied", "SESSION_NOT_FOUND", "platform_session", other_id),
+            )
 
     async def test_login_limit_is_serialized_and_does_not_disclose_account(self) -> None:
         for username in (self.username, self.username + "-unknown"):
