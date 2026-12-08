@@ -9,6 +9,10 @@ from tests.governance_support import GovernanceMySQLBase
 
 class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
     async def test_role_preview_versions_members_and_auth_epoch(self) -> None:
+        self.assertEqual(self.one(
+            "SELECT COUNT(*) AS total FROM role_versions WHERE role_type = 'tenant' AND role_id = %s",
+            (self.role_id,),
+        )["total"], 1)
         operator_name = "role-op-" + secrets.token_hex(5)
         create_platform_account(self.database, operator_name, "角色操作员", self.password)
         assign_platform_role(self.database, operator_name, "platform_operator")
@@ -54,6 +58,14 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             **update_body, "previewToken": stale_preview.json()["previewToken"],
         })
         self.assertEqual((stale_save.status_code, stale_save.json()["code"]), (409, "VERSION_CONFLICT"))
+        failure_audit = self.one(
+            "SELECT outcome, reason, request_id, actor_account_id, target_id, happened_at "
+            "FROM audit_events WHERE request_id = %s", (stale_save.headers["X-Request-ID"],),
+        )
+        self.assertEqual(failure_audit["outcome"], "rejected")
+        self.assertEqual(failure_audit["reason"], "VERSION_CONFLICT")
+        self.assertEqual(failure_audit["actor_account_id"], self.platform_account_id)
+        self.assertIsNotNone(failure_audit["happened_at"])
 
         member_name = "role-user-" + secrets.token_hex(5)
         create_platform_account(self.database, member_name, "角色账号", self.password)
@@ -169,6 +181,11 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
         self.assertEqual(effective.json()["authEpoch"], self.one(
             "SELECT auth_epoch FROM tenant_members WHERE id = %s", (self.tenant_member_id,),
         )["auth_epoch"])
+        self.assertGreaterEqual(self.one(
+            "SELECT COUNT(*) AS total FROM audit_events WHERE tenant_id = %s "
+            "AND action IN ('tenant.member.grant.append', 'tenant.member.grant.replace', "
+            "'tenant.member.grant.revoke') AND outcome = 'success'", (self.tenant_id,),
+        )["total"], 3)
 
     async def test_last_admin_concurrent_scope_chain_and_cross_tenant(self) -> None:
         url = f"/platform/tenants/{self.tenant_id}/members/{self.tenant_member_id}/grants"
@@ -183,6 +200,15 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
                         "basis": "仅机构"}],
         })
         self.assertEqual((denied.status_code, denied.json()["code"]), (409, "LAST_ADMIN_PROTECTED"))
+        denied_audit = self.one(
+            "SELECT outcome, reason, actor_account_id, target_type, target_id, happened_at "
+            "FROM audit_events WHERE request_id = %s", (denied.headers["X-Request-ID"],),
+        )
+        self.assertEqual(denied_audit["outcome"], "rejected")
+        self.assertEqual(denied_audit["reason"], "LAST_ADMIN_PROTECTED")
+        self.assertEqual(denied_audit["actor_account_id"], self.platform_account_id)
+        self.assertEqual(denied_audit["target_type"], "tenant_member")
+        self.assertIsNotNone(denied_audit["happened_at"])
 
         second_member, second_client = await self.create_active_member(
             "second-admin-" + secrets.token_hex(4), scope_type="organization",

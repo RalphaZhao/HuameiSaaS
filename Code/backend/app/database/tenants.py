@@ -149,6 +149,32 @@ class TenantRepository:
             f"SELECT %s, %s, id FROM permission_actions WHERE code IN ({placeholders})",
             (tenant_id, role_id, *action_codes),
         )
+        self._write(
+            "INSERT INTO role_versions "
+            "(id, role_type, role_id, tenant_id, surface, version, code, name, description, "
+            "status, actions_digest, created_by, created_at) "
+            "SELECT UUID(), 'tenant', role.id, role.tenant_id, role.surface, role.version, "
+            "role.code, role.name, role.description, role.status, "
+            "UNHEX(SHA2(COALESCE(GROUP_CONCAT(action.id ORDER BY action.code SEPARATOR ','), ''), 256)), "
+            "NULL, %s FROM tenant_roles AS role LEFT JOIN tenant_role_actions AS role_action "
+            "ON role_action.tenant_id = role.tenant_id AND role_action.role_id = role.id "
+            "LEFT JOIN permission_actions AS action ON action.id = role_action.action_id "
+            "WHERE role.tenant_id = %s AND role.id = %s GROUP BY role.id, role.tenant_id, "
+            "role.surface, role.version, role.code, role.name, role.description, role.status "
+            "ON DUPLICATE KEY UPDATE id = id",
+            (now, tenant_id, role_id),
+        )
+        self._write(
+            "INSERT IGNORE INTO role_version_actions "
+            "(role_version_id, action_id, action_code, high_risk) "
+            "SELECT version_row.id, action.id, action.code, action.is_high_risk "
+            "FROM role_versions AS version_row JOIN tenant_role_actions AS role_action "
+            "ON role_action.tenant_id = version_row.tenant_id AND role_action.role_id = version_row.role_id "
+            "JOIN permission_actions AS action ON action.id = role_action.action_id "
+            "WHERE version_row.role_type = 'tenant' AND version_row.tenant_id = %s "
+            "AND version_row.role_id = %s",
+            (tenant_id, role_id),
+        )
 
     def create_member_grant(
         self, grant_id: str, tenant_id: str, member_id: str, role_id: str,
