@@ -15,9 +15,13 @@ from app.services.tenants import TenantError
 
 
 WRITE_METHODS = frozenset({"POST", "PATCH", "PUT", "DELETE"})
+AUTH_UNAVAILABLE_CODE = "AUTH_UNAVAILABLE"
+AUTH_UNAVAILABLE_MESSAGE = "认证服务未连接数据库，请设置 HUAMEI_MYSQL_URL 并重启后端"
 
 
 class AccessRoute(APIRoute):
+    auth_error_mapping = False
+
     def get_route_handler(self) -> Callable:
         handle = super().get_route_handler()
 
@@ -39,9 +43,13 @@ class AccessRoute(APIRoute):
             except (AccessError, AuthError, TenantError) as error:
                 response = error_response(error, request_id)
             except pymysql.MySQLError:
-                response = error_response(
-                    AccessError(503, "SERVICE_UNAVAILABLE", "服务暂不可用"), request_id,
-                )
+                if self.auth_error_mapping:
+                    error = AccessError(
+                        503, AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE,
+                    )
+                else:
+                    error = AccessError(503, "SERVICE_UNAVAILABLE", "服务暂不可用")
+                response = error_response(error, request_id)
             response.headers["X-Request-ID"] = request_id
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"

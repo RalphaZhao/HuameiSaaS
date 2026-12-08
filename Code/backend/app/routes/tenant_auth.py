@@ -12,8 +12,10 @@ from app.models.access import (
     TenantSessionsResponse,
 )
 from app.models.auth import LogoutRequest, RevokeRequest
-from app.routes.access_common import AccessRoute
-from app.services.access import SESSION_LIFETIME
+from app.routes.access_common import (
+    AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE, AccessRoute,
+)
+from app.services.access import AccessError, SESSION_LIFETIME
 from app.services.tenant_auth import TenantAuthService
 
 
@@ -21,16 +23,21 @@ COOKIE = "huamei_tenant_session"
 SessionToken = Annotated[str | None, Cookie(alias=COOKIE)]
 
 
+class TenantAuthRoute(AccessRoute):
+    auth_error_mapping = True
+
+
 def get_service(request: Request) -> TenantAuthService:
     service = request.app.state.tenant_auth_service
     if service is None:
-        from app.services.access import AccessError
-        raise AccessError(503, "SERVICE_UNAVAILABLE", "租户认证服务暂不可用")
+        raise AccessError(503, AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE)
     return service
 
 
 Service = Annotated[TenantAuthService, Depends(get_service)]
-router = APIRouter(prefix="/tenant/auth", route_class=AccessRoute, tags=["租户认证"])
+router = APIRouter(
+    prefix="/tenant/auth", route_class=TenantAuthRoute, tags=["租户认证"],
+)
 
 
 @router.post("/login")

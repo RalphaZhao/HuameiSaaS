@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 
 from app.config import Settings
 from app.models.auth import AccountResponse, LoginRequest, LogoutRequest, RevokeRequest, SessionsResponse
+from app.routes.access_common import AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE
 from app.services.access import AccessError
 from app.services.auth import AuthError, AuthService
 
@@ -41,7 +42,7 @@ class AuthRoute(APIRoute):
                 response = _error_response(error, request_id)
             except pymysql.MySQLError:
                 response = _error_response(
-                    AuthError(503, "AUTH_UNAVAILABLE", "认证服务暂不可用"), request_id,
+                    AuthError(503, AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE), request_id,
                 )
             response.headers["X-Request-ID"] = request_id
             response.headers["Cache-Control"] = "no-store"
@@ -75,10 +76,7 @@ def _request_id(request: Request) -> str:
 def get_service(request: Request) -> AuthService:
     service = request.app.state.auth_service
     if service is None:
-        raise AuthError(
-            503, "AUTH_UNAVAILABLE",
-            "认证服务未连接数据库，请设置 HUAMEI_MYSQL_URL 并重启后端",
-        )
+        raise AuthError(503, AUTH_UNAVAILABLE_CODE, AUTH_UNAVAILABLE_MESSAGE)
     return service
 
 
