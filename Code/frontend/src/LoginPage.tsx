@@ -76,6 +76,10 @@ export function LoginPage({ notice, onLogin, entry = 'platform' }: {
           {entry === 'platform'
             ? <Link to="/login/tenant">租户成员？前往租户登录</Link>
             : <Link to="/login/platform">平台管理员？前往平台登录</Link>}
+          <span className="auth-switch-separator">·</span>
+          {entry === 'platform'
+            ? <Link to="/forgot-password/platform">忘记密码</Link>
+            : <Link to="/forgot-password/tenant">忘记密码</Link>}
         </nav>
       </section>
     </main>

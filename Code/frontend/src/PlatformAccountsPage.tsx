@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { passwordPolicyMessage, passwordValid } from './access'
 import { ApiError } from './auth'
 import {
@@ -14,6 +14,8 @@ import {
   type RoleSummary,
 } from './governance'
 import { IdempotencyKeys } from './idempotency'
+import { managedSessionApi } from './security'
+import { SessionsPage } from './SessionsPage'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 
 const pageSize = 20
@@ -22,7 +24,7 @@ const initialList: AccountList = {
   permissions: { canCreate: false, canUpdate: false, canChangeStatus: false, canBindRoles: false },
 }
 
-export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
+export function PlatformAccountsPage({ onExpired, canManageSessions = false }: { onExpired: () => void; canManageSessions?: boolean }) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<PlatformAccountStatus | ''>('')
   const [roleId, setRoleId] = useState('')
@@ -46,6 +48,9 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
   const [notice, setNotice] = useState('')
   const [conflict, setConflict] = useState(false)
   const idempotency = useRef(new IdempotencyKeys())
+  const selectedSessionApi = useMemo(() => selected
+    ? managedSessionApi('platform', selected.id)
+    : undefined, [selected?.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -317,6 +322,9 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
         {actionError && <p className="auth-error" role="alert">{actionError}</p>}
         {notice && <p className="success-message" role="status">{notice}</p>}
       </section>}
+
+      {selectedSessionApi && <SessionsPage key={'account-sessions-' + selected?.id} api={selectedSessionApi}
+        title="账号登录会话" embedded canManage={canManageSessions} onExpired={onExpired} />}
 
       {creating && <section className="detail-section entity-editor" aria-labelledby="create-account-heading">
         <h3 id="create-account-heading">创建平台账号</h3>

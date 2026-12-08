@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, authError, type Account, type Session } from './auth'
+import { ApiError, apiRequest, authError, type Account, type SessionList } from './auth'
 import { b3ErrorMessage, passwordPolicyMessage } from './errors'
 import type { WorkspacePermissions } from './workspace'
 
@@ -86,9 +86,10 @@ function post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
 export const tenantAuth = {
   login: (input: TenantLoginInput) => post<TenantAccessResponse>('/login', input),
   me: (signal?: AbortSignal) => apiRequest<TenantAccessResponse>('/tenant/auth/me', { signal }),
-  sessions: (signal?: AbortSignal) => apiRequest<{ items: Session[] }>('/tenant/auth/sessions', { signal }),
+  sessions: (signal?: AbortSignal) => apiRequest<SessionList>('/tenant/auth/sessions', { signal }),
   revoke: (id: string, reason: string) =>
     post<void>('/sessions/' + encodeURIComponent(id) + '/revoke', { reason }),
+  revokeAll: (reason: string) => post<void>('/sessions/revoke-all', { reason }),
   logout: () => post<void>('/logout', {}),
   verifyInvitation: (token: string, signal?: AbortSignal) =>
     post<InvitationVerification>('/invitations/verify', { token }, signal),

@@ -156,18 +156,22 @@ export function tenantError(error: unknown): string {
   const mapped = b3ErrorMessage(error.code)
   if (mapped) return mapped
   switch (error.status) {
-    case 401: return '会话已结束，请重新登录。'
-    case 403: return '当前账号无权执行此操作。'
-    case 404: return '租户不存在或当前账号无权查看。'
+    case 401: return '登录状态已失效，请重新登录当前后台。'
+    case 403: return '当前账号无权执行此操作，或该页面未授予读取权限。'
+    case 404: return '资源不存在或当前账号无权查看。'
     case 422: return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
-    case 428: return '保存前必须先打开并确认最新差异预览。'
+    case 428: return '该操作需要身份复核，请完成安全验证后重试。'
     case 503: return '租户服务暂时不可用，请稍后重试。'
   }
-  return error.status === 409 ? '数据发生冲突，请刷新后重试。' : authError(error)
+  return error.status === 409 ? '数据发生冲突，请刷新后核对再重试。' : authError(error)
 }
 
 export function isVersionConflict(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409 && error.code === 'VERSION_CONFLICT'
+  return error instanceof ApiError && error.status === 409 && (
+    error.code === 'VERSION_CONFLICT'
+    || error.code === 'SECURITY_POLICY_CONFLICT'
+    || error.code === 'POLICY_VERSION_CONFLICT'
+  )
 }
 
 export function handleTenantError(error: unknown, onExpired: () => void, setError: (message: string) => void) {

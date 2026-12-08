@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ActivationPage } from './ActivationPage'
+import { AuditPage } from './AuditPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
 import { EffectivePermissionsPage } from './EffectivePermissionsPage'
@@ -8,9 +9,12 @@ import { roleApi } from './governance'
 import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
 import { OverviewPage } from './OverviewPage'
+import { PasswordRecoveryPage } from './PasswordRecoveryPage'
+import { PasswordResetPage } from './PasswordResetPage'
 import { PlatformAccountsPage } from './PlatformAccountsPage'
 import { PlatformEffectivePermissionsPage } from './PlatformEffectivePermissionsPage'
 import { RolesPage } from './RolesPage'
+import { SecurityPolicyPage } from './SecurityPolicyPage'
 import { SessionsPage, type SessionApi } from './SessionsPage'
 import { TenantsPage } from './TenantsPage'
 import { WorkspaceShell } from './WorkspaceShell'
@@ -31,6 +35,7 @@ interface LoginState {
 const tenantSessionApi: SessionApi = {
   sessions: tenantAuth.sessions,
   revoke: tenantAuth.revoke,
+  revokeAll: tenantAuth.revokeAll,
 }
 
 const platformQuickLinks = platformPages.filter((page) => page.name === 'tenants' || page.name === 'sessions')
@@ -72,9 +77,15 @@ export function App() {
   const staleNoticeRef = useRef<'platform' | 'tenant' | undefined>(undefined)
   const domain = sessionDomain(pathname)
   const activationRoute = pathname === '/activate'
+  const recoveryAudience = pathname === '/forgot-password/tenant' || pathname === '/reset-password/tenant'
+    ? 'tenant' as const
+    : pathname === '/forgot-password/platform' || pathname === '/reset-password/platform'
+      ? 'platform' as const
+      : undefined
+  const publicRoute = activationRoute || recoveryAudience !== undefined
 
   useEffect(() => {
-    if (activationRoute) {
+    if (publicRoute) {
       setChecking(false)
       return
     }
@@ -98,7 +109,7 @@ export function App() {
       }
     })
     return () => controller.abort()
-  }, [activationRoute, attempt, domain])
+  }, [attempt, domain, publicRoute])
 
   useEffect(() => {
     sessionRef.current = session
@@ -134,6 +145,8 @@ export function App() {
   }
 
   if (activationRoute) return <ActivationPage />
+  if (recoveryAudience && pathname.startsWith('/forgot-password/')) return <PasswordRecoveryPage audience={recoveryAudience} />
+  if (recoveryAudience && pathname.startsWith('/reset-password/')) return <PasswordResetPage audience={recoveryAudience} />
 
   if (checking || checkedDomain !== domain || checkError) {
     return (
@@ -181,16 +194,28 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
   onLoggedOut: () => void
 }) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   const [platformActions, setPlatformActions] = useState<string[]>([])
+  const [actionsPending, setActionsPending] = useState(true)
+  const [actionsResolved, setActionsResolved] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     roleApi.actionsFor({ kind: 'platform' }, 'platform', controller.signal).then((data) => {
       setPlatformActions(data.items.map((action) => action.code))
-    }).catch(() => setPlatformActions([]))
+      setActionsResolved(true)
+    }).catch(() => setPlatformActions([])).finally(() => {
+      if (!controller.signal.aborted) setActionsPending(false)
+    })
     return () => controller.abort()
   }, [])
   const current = platformPages.find((page) => page.path === pathname)
   if (!current) return <Navigate to={platformHome.path} replace />
+  if (!actionsPending && actionsResolved && !platformPageAllowed(current.name, platformActions)) {
+    return <main className="content permission-screen"><section className="panel" role="alert">
+      <h1>无权限访问</h1><p>当前账号没有该页面所需的服务端读取权限。</p>
+      <button className="quiet-button" onClick={() => navigate(platformHome.path)}>返回平台总览</button>
+    </section></main>
+  }
 
   async function logout() {
     await auth.logout()
@@ -201,6 +226,8 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
     ...group,
     pages: group.pages.filter((page) => platformPageAllowed(page.name, platformActions)),
   })).filter((group) => group.pages.length > 0)
+  const quickLinks = platformPages.filter((page) => page.name !== 'platform-overview'
+    && platformPageAllowed(page.name, platformActions))
 
   return (
     <WorkspaceShell account={account} groups={visibleGroups} current={current} storageKey="huamei.platform.tabs"
@@ -208,11 +235,18 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'health' && <HealthPanel />}
       {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
       {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
-      {current.name === 'platform-accounts' && <PlatformAccountsPage onExpired={onExpired} />}
+      {current.name === 'platform-accounts' && <PlatformAccountsPage onExpired={onExpired}
+        canManageSessions={platformActions.includes('platform.session.manage')} />}
       {current.name === 'platform-roles' && <RolesPage onExpired={onExpired} />}
       {current.name === 'platform-effective-permissions' && <PlatformEffectivePermissionsPage onExpired={onExpired} />}
+      {current.name === 'platform-security' && <SecurityPolicyPage audience="platform" onExpired={onExpired}
+        fallbackCanRead={platformActions.includes('platform.security.policy.read')}
+        fallbackCanEdit={platformActions.includes('platform.security.policy.manage')} />}
+      {current.name === 'platform-audit' && <AuditPage audience="platform" onExpired={onExpired}
+        fallbackCanRead={platformActions.includes('platform.audit.read')}
+        fallbackCanExport={platformActions.includes('platform.audit.export')} />}
       {current.name === 'platform-overview' && (
-        <OverviewPage audience="platform" account={account} quickLinks={platformQuickLinks} onExpired={onExpired} />
+        <OverviewPage audience="platform" account={account} quickLinks={quickLinks} onExpired={onExpired} />
       )}
     </WorkspaceShell>
   )
@@ -278,7 +312,7 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
 
   const groups = tenantGroups(workspace)
   const current = groups.flatMap((group) => group.pages).find((page) => page.path === pathname)
-  if (!current && ['/tenant/organizations', '/tenant/stores', '/tenant/departments', '/tenant/members', '/tenant/roles', '/tenant/effective-permissions'].includes(pathname)) {
+  if (!current && ['/tenant/organizations', '/tenant/stores', '/tenant/departments', '/tenant/members', '/tenant/roles', '/tenant/effective-permissions', '/tenant/security', '/tenant/audit'].includes(pathname)) {
     return <main className="content permission-screen"><section className="panel" role="alert">
       <h1>无权限访问</h1><p>当前账号没有该页面所需的服务端读取权限。</p>
       <button className="quiet-button" onClick={() => navigate(tenantHomePage.path)}>返回租户总览</button>
@@ -315,11 +349,19 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'tenant-roles' && (
         <RolesPage context="tenant" tenantId={workspace.tenant.id} onExpired={onExpired} />
       )}
+      {current.name === 'tenant-security' && <SecurityPolicyPage audience="tenant" onExpired={onExpired}
+        fallbackCanRead={hasAction(workspace.permissions, 'tenant.security.policy.read')}
+        fallbackCanEdit={hasAction(workspace.permissions, 'tenant.security.policy.manage')} />}
+      {current.name === 'tenant-audit' && <AuditPage audience="tenant" onExpired={onExpired}
+        fallbackCanRead={hasAction(workspace.permissions, 'tenant.audit.read')}
+        fallbackCanExport={hasAction(workspace.permissions, 'tenant.audit.export')} />}
       {current.name === 'tenant-effective-permissions' && (
         <EffectivePermissionsPage scope={{ kind: 'tenant' }} scopeOptions={workspace.scopeOptions} onExpired={onExpired} />
       )}
       {current.name === 'tenant-members' && (
         <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={memberScopes} onExpired={onExpired}
+          canExport={hasAction(workspace.permissions, 'tenant.audit.export')}
+          canManageSessions={hasAction(workspace.permissions, 'tenant.session.manage')}
           permissions={{
             canRead: workspace.permissions.canReadMembers,
             canManage: workspace.permissions.canManageMembers,
@@ -339,6 +381,8 @@ function platformPageAllowed(name: string, actions: string[]): boolean {
   if (name === 'platform-accounts') return actions.includes('platform.account.read')
   if (name === 'platform-roles') return actions.includes('access.role.read')
   if (name === 'platform-effective-permissions') return actions.includes('access.effective.check')
+  if (name === 'platform-security') return actions.includes('platform.security.policy.read') || actions.includes('security.policy.read')
+  if (name === 'platform-audit') return actions.includes('platform.audit.read') || actions.includes('audit.read')
   if (name === 'tenants') {
     return actions.includes('platform.tenant.read')
       || actions.includes('platform.tenant.read_all')
