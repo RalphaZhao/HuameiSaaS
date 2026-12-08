@@ -1,3 +1,6 @@
+from urllib.parse import urlsplit
+
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -5,3 +8,28 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="HUAMEI_")
 
     app_name: str = "华美 SaaS 管理后台"
+    mysql_url: SecretStr | None = None
+    auth_origins: str = "http://127.0.0.1:5173"
+    auth_cookie_secure: bool = True
+
+    @field_validator("auth_origins")
+    @classmethod
+    def validate_origins(cls, value: str) -> str:
+        origins = value.split(",")
+        for origin in origins:
+            parsed = urlsplit(origin.strip())
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or "*" in origin
+            ):
+                raise ValueError("来源必须是明确的 HTTP 或 HTTPS 源")
+        return ",".join(origin.strip() for origin in origins)
+
+    @property
+    def allowed_auth_origins(self) -> frozenset[str]:
+        return frozenset(self.auth_origins.split(","))
