@@ -328,7 +328,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         onRefresh={refreshList} onClose={() => setSelected(undefined)} onProfile={saveProfile}
         onRenew={renewInvitation} onChangeStatus={changeStatus} onReplaceScope={replaceScope} />}
 
-      {selected && <MemberGrantsPanel scope={scope} memberId={selected.id} roles={roles} scopeOptions={visibleScopes} onExpired={onExpired} />}
+      {selected && <MemberGrantsPanel key={selected.id} scope={scope} memberId={selected.id} roles={roles} scopeOptions={visibleScopes} onExpired={onExpired} />}
 
       {creating && <section className="detail-section entity-editor" aria-labelledby="create-member-heading">
         <h3 id="create-member-heading">创建并邀请成员</h3>

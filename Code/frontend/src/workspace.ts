@@ -124,7 +124,9 @@ export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
   const securityPages: Page[] = []
   if (permissions.canReadMembers) {
     securityPages.push({ path: '/tenant/members', title: '成员与账号', name: 'tenant-members' })
-    securityPages.push({ path: '/tenant/effective-permissions', title: '有效权限检查', name: 'tenant-effective-permissions' })
+    if (permissions.actions.includes('access.effective.check')) {
+      securityPages.push({ path: '/tenant/effective-permissions', title: '有效权限检查', name: 'tenant-effective-permissions' })
+    }
   }
   if (permissions.actions.includes('tenant.role.read')) {
     securityPages.push({ path: '/tenant/roles', title: '角色与权限', name: 'tenant-roles' })

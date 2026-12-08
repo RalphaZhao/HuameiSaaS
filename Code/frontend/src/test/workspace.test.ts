@@ -120,6 +120,17 @@ describe('tenantGroups', () => {
   })
 
 
+
+  it('有效权限菜单同时要求成员读取和 access.effective.check', () => {
+    const withoutAction = tenantGroups(workspace({ canReadMembers: true }))
+      .flatMap((group) => group.pages.map((page) => page.path))
+    const withAction = tenantGroups(workspace({
+      canReadMembers: true,
+      actions: ['access.effective.check'],
+    })).flatMap((group) => group.pages.map((page) => page.path))
+    expect(withoutAction).not.toContain('/tenant/effective-permissions')
+    expect(withAction).toContain('/tenant/effective-permissions')
+  })
   it('只有 create 动作加 tenant scope 才允许新增机构', () => {
     const permissions = workspace({
       actions: ['tenant.organization.create'],

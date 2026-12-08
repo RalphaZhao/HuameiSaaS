@@ -74,10 +74,14 @@ describe('MemberGrantsPanel', () => {
     const replace = within(replaceForm)
     await user.type(replace.getByLabelText('替换依据'), '替换依据')
     await user.selectOptions(replace.getByLabelText('授权范围'), 'tenant')
+    await user.click(replace.getByRole('button', { name: '增加一份草稿' }))
     await user.click(replace.getByRole('button', { name: '替换全部授权' }))
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(true))
     const replaceCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')!
-    expect(JSON.parse(String(replaceCall[1]?.body))).toMatchObject({ basis: '替换依据', grants: [{ roleId: 'role-1', scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }] })
+    const replaceBody = JSON.parse(String(replaceCall[1]?.body)) as { grants: unknown[] }
+    expect(replaceBody.grants).toHaveLength(2)
+    expect(replaceBody).toMatchObject({ basis: '替换依据' })
+    expect(replaceBody.grants[0]).toMatchObject({ roleId: 'role-1', scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null })
 
     await user.click(screen.getAllByRole('button', { name: '按份撤销' })[0])
     await user.type(screen.getByLabelText('撤销原因'), '单份撤销')
@@ -87,5 +91,41 @@ describe('MemberGrantsPanel', () => {
     await user.type(screen.getByLabelText('撤销原因'), '全部撤销')
     await user.click(screen.getByRole('button', { name: '撤销全部授权' }))
     await waitFor(() => expect(fetchMock.mock.calls.filter((call) => call[1]?.method === 'DELETE').length).toBe(2))
+  })
+
+  it('角色和范围异步到达后初始化首个合法选择', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, { ...bundle, grants: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    const view = render(<MemberGrantsPanel scope={{ kind: 'tenant' }} memberId="member-1" roles={[]} scopeOptions={[]} onExpired={onExpired} />)
+    await screen.findByText('暂无授权记录。')
+    view.rerender(<MemberGrantsPanel scope={{ kind: 'tenant' }} memberId="member-1" roles={[role]} scopeOptions={scopes} onExpired={onExpired} />)
+
+    const appendForm = screen.getByRole('heading', { name: '新增定时授权' }).closest('form') as HTMLFormElement
+    expect(within(appendForm).getByLabelText('角色')).toHaveValue('role-1')
+    expect(within(appendForm).getByLabelText('授权范围')).toHaveValue('organization:organization-1:-:-')
+  })
+
+  it('切换成员时立即隐藏旧授权并显示加载态', async () => {
+    let resolveMemberTwo: (response: Response) => void = () => undefined
+    const memberTwo = new Promise<Response>((resolve) => { resolveMemberTwo = resolve })
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/members/member-1/grants') return response(200, bundle)
+        if (url === '/api/tenant/members/member-2/grants') return memberTwo
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<MemberGrantsPanel scope={{ kind: 'tenant' }} memberId="member-1" roles={[role]} scopeOptions={scopes} onExpired={vi.fn()} />)
+    await screen.findByText('依据 1')
+    view.rerender(<MemberGrantsPanel scope={{ kind: 'tenant' }} memberId="member-2" roles={[role]} scopeOptions={scopes} onExpired={vi.fn()} />)
+
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载成员授权')
+    expect(screen.queryByText('依据 1')).not.toBeInTheDocument()
+    resolveMemberTwo(response(200, { ...bundle, memberId: 'member-2', grants: [] }))
+    await waitFor(() => expect(screen.getByText('暂无授权记录。')).toBeInTheDocument())
   })
 })
