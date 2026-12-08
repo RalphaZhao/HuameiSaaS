@@ -89,6 +89,7 @@ class AccountCreate(RequestModel):
     username: Username
     display_name: ContactName
     contact: ContactName
+    initial_password: Annotated[str, StringConstraints(min_length=12, max_length=128)]
     role_ids: list[UuidValue] = Field(default_factory=list)
 
 

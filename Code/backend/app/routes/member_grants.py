@@ -56,11 +56,11 @@ def tenant_grants(member_id: UUID, service: Grants, request: Request) -> GrantBu
 @tenant_router.post("/members/{member_id}/grants", response_model=GrantBundle)
 def tenant_append_grant(
     member_id: UUID, data: GrantAppendRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.append(
         "", str(member_id), request.cookies.get(TENANT_COOKIE), platform=False,
-        idempotency_key=str(idempotency_key) if idempotency_key else None,
+        idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -69,11 +69,11 @@ def tenant_append_grant(
 @tenant_router.put("/members/{member_id}/grants", response_model=GrantBundle)
 def tenant_replace_grants(
     member_id: UUID, data: GrantReplaceRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.replace(
         "", str(member_id), request.cookies.get(TENANT_COOKIE), platform=False,
-        idempotency_key=str(idempotency_key) if idempotency_key else None,
+        idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -83,11 +83,11 @@ def tenant_replace_grants(
 @tenant_router.delete("/members/{member_id}/grants", response_model=GrantBundle)
 def tenant_revoke_all(
     member_id: UUID, data: GrantRevokeRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.revoke(
         "", str(member_id), request.cookies.get(TENANT_COOKIE), platform=False,
-        grant_id=None, idempotency_key=str(idempotency_key) if idempotency_key else None,
+        grant_id=None, idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -97,11 +97,11 @@ def tenant_revoke_all(
 @tenant_router.delete("/members/{member_id}/grants/{grant_id}", response_model=GrantBundle)
 def tenant_revoke_grant(
     member_id: UUID, grant_id: UUID, data: GrantRevokeRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.revoke(
         "", str(member_id), request.cookies.get(TENANT_COOKIE), platform=False,
-        grant_id=str(grant_id), idempotency_key=str(idempotency_key) if idempotency_key else None,
+        grant_id=str(grant_id), idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -126,11 +126,11 @@ def platform_grants(
 @platform_router.post("/members/{member_id}/grants", response_model=GrantBundle)
 def platform_append_grant(
     tenant_id: UUID, member_id: UUID, data: GrantAppendRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.append(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE), platform=True,
-        idempotency_key=str(idempotency_key) if idempotency_key else None,
+        idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -139,11 +139,11 @@ def platform_append_grant(
 @platform_router.put("/members/{member_id}/grants", response_model=GrantBundle)
 def platform_replace_grants(
     tenant_id: UUID, member_id: UUID, data: GrantReplaceRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.replace(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE), platform=True,
-        idempotency_key=str(idempotency_key) if idempotency_key else None,
+        idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -153,11 +153,11 @@ def platform_replace_grants(
 @platform_router.delete("/members/{member_id}/grants", response_model=GrantBundle)
 def platform_revoke_all(
     tenant_id: UUID, member_id: UUID, data: GrantRevokeRequest, service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.revoke(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE), platform=True,
-        grant_id=None, idempotency_key=str(idempotency_key) if idempotency_key else None,
+        grant_id=None, idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result
@@ -168,11 +168,11 @@ def platform_revoke_all(
 def platform_revoke_grant(
     tenant_id: UUID, member_id: UUID, grant_id: UUID, data: GrantRevokeRequest,
     service: Grants, request: Request,
-    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> GrantBundle:
     result, _ = service.revoke(
         str(tenant_id), str(member_id), request.cookies.get(PLATFORM_COOKIE), platform=True,
-        grant_id=str(grant_id), idempotency_key=str(idempotency_key) if idempotency_key else None,
+        grant_id=str(grant_id), idempotency_key=str(idempotency_key),
         request_id=request.state.request_id, data=data,
     )
     return result

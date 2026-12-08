@@ -1,6 +1,5 @@
 import hashlib
 import json
-import secrets
 from datetime import datetime
 from uuid import uuid4
 
@@ -81,6 +80,11 @@ class AccountGovernanceService:
                         if record["operation"] != operation or record["request_digest"] != digest:
                             raise AccessError(409, "IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT")
                         return PlatformAccount.model_validate(_json(record["response_body"])), True
+                if not _password_policy_valid(data.initial_password):
+                    raise AccessError(
+                        422, "PASSWORD_POLICY",
+                        "密码需为12至128个字符，且包含大小写字母、数字、符号中的至少三类",
+                    )
                 username = normalize_username(data.username)
                 if repository.find_account_by_username(username, for_update=True) is not None:
                     raise AccessError(409, "ACCOUNT_CONFLICT", "平台账号已存在")
@@ -94,7 +98,7 @@ class AccountGovernanceService:
                 account_id = str(uuid4())
                 repository.create_account(
                     account_id, username, data.display_name, data.contact,
-                    PASSWORDS.hash(secrets.token_urlsafe(32)), now,
+                    PASSWORDS.hash(data.initial_password), now,
                 )
                 repository.replace_bindings(account_id, bindings, actor["id"], now)
                 row = repository.find_account(account_id)
@@ -327,6 +331,16 @@ class AccountGovernanceService:
             outcome="denied" if error.status == 404 else "rejected", reason=error.code,
             actor_account_id=actor["id"],
         )
+
+
+def _password_policy_valid(password: str) -> bool:
+    categories = sum((
+        any(character.islower() for character in password),
+        any(character.isupper() for character in password),
+        any(character.isdigit() for character in password),
+        any(not character.isalnum() for character in password),
+    ))
+    return 12 <= len(password) <= 128 and categories >= 3
 
 
 def _digest(value: dict) -> bytes:
