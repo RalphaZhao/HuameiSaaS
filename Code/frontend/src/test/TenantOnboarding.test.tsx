@@ -87,7 +87,7 @@ describe('TenantOnboarding', () => {
     expect(capture(fetchMock, 0).url).toBe('/api/platform/tenants')
 
     resolveFirst(jsonResponse(503, { code: 'SERVICE_UNAVAILABLE' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('租户服务暂时不可用，请稍后重试。')
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务暂时不可用，请稍后重试。')
     expect(screen.getByLabelText('管理员姓名')).toHaveValue('李经理')
 
     await user.click(screen.getByRole('button', { name: '确认开通' }))

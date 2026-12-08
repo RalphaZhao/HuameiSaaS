@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
@@ -43,6 +43,7 @@ function membersDetail(): TenantDetail {
       },
     }],
     permissions: { canUpdate: true, canChangeStatus: true, canReadMembers: true },
+
   }
 }
 
@@ -88,7 +89,48 @@ describe('TenantsPage 开通结果', () => {
         if (url === '/api/platform/tenants' && method === 'POST') {
           return response(201, { tenantId: 'tenant-1', memberId: 'member-1', invitationId: 'invitation-1' })
         }
-        if (url === '/api/platform/tenants/tenant-1' && method === 'GET') {
+        if (url === '/api/platform/tenants/tenant-1/workspace') {
+          return response(200, {
+            account: { id: 'account-1', username: 'operator', displayName: '平台运营' },
+            tenant: { id: 'tenant-1', code: 'TENANT-001', name: '新开通租户', status: 'pending' },
+            permissions: {
+              actions: ['tenant.member.read', 'tenant.member.create'],
+              canReadOrganizations: true,
+              canManageOrganizations: true,
+              canReadStores: true,
+              canManageStores: true,
+              canReadDepartments: true,
+              canManageDepartments: true,
+              canReadMembers: true,
+              canManageMembers: true,
+            },
+            visibleScopes: [],
+          })
+        }
+        if (url.startsWith('/api/platform/tenants/tenant-1/members?')) {
+          return response(200, {
+            items: [{
+              id: 'member-1',
+              tenantId: 'tenant-1',
+              username: 'admin',
+              displayName: '首位管理员',
+              contact: '13900000000',
+              status: 'invited',
+              version: 1,
+              invitation: {
+                id: 'invitation-1',
+                status: 'pending_delivery',
+                expiresAt: '2026-12-15T12:00:00Z',
+                deliveredAt: null,
+                deliveryProvider: null,
+              },
+              scopes: [],
+            }],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          })
+        }        if (url === '/api/platform/tenants/tenant-1' && method === 'GET') {
           return response(200, membersDetail())
         }
         throw new Error('未预期的请求：' + method + ' ' + url)
@@ -116,8 +158,10 @@ describe('TenantsPage 开通结果', () => {
     await user.type(screen.getByLabelText('管理员联系方式'), '13900000000')
     await user.click(screen.getByRole('button', { name: '确认开通' }))
 
-    expect(await screen.findByText('待激活')).toBeInTheDocument()
-    expect(screen.getByText('待投递')).toBeInTheDocument()
+    await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/members?'))).toBe(true))
+    const table = await screen.findByRole('table')
+    expect(within(table).getByText('待激活')).toBeInTheDocument()
+    expect(within(table).getByText('待投递')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '租户成员' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('location')).toHaveTextContent('/tenants?tenantId=tenant-1&tab=members')
     expect(screen.queryByText('invited')).not.toBeInTheDocument()

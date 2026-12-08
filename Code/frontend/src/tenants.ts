@@ -1,4 +1,5 @@
 import { ApiError, apiRequest, authError } from './auth'
+import { b3ErrorMessage } from './errors'
 
 export const tenantStatuses = {
   pending: '待开通',
@@ -152,19 +153,14 @@ export const tenantApi = {
 
 export function tenantError(error: unknown): string {
   if (!(error instanceof ApiError)) return authError(error)
+  const mapped = b3ErrorMessage(error.code)
+  if (mapped) return mapped
   switch (error.status) {
     case 401: return '会话已结束，请重新登录。'
     case 403: return '当前账号无权执行此操作。'
     case 404: return '租户不存在或当前账号无权查看。'
-    case 503: return '租户服务暂时不可用，请稍后重试。'
     case 422: return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
-  }
-  switch (error.code) {
-    case 'TENANT_CONFLICT': return '租户编码或主体标识已存在。'
-    case 'VERSION_CONFLICT': return '资料已被其他人更新，请刷新并核对后再提交。'
-    case 'INVALID_TRANSITION': return '当前租户状态无法执行此变更。'
-    case 'IDEMPOTENCY_CONFLICT': return '本次开通请求与另一组资料冲突，请核对后重新提交。'
-    case 'VALIDATION_ERROR': return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
+    case 503: return '租户服务暂时不可用，请稍后重试。'
   }
   return error.status === 409 ? '数据发生冲突，请刷新后重试。' : authError(error)
 }

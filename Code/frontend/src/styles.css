@@ -202,3 +202,48 @@ button:disabled { opacity: 0.55; }
   .tenant-detail-header, .panel-heading, .pagination { align-items: stretch; flex-direction: column; }
   .tenant-actions { justify-content: flex-start; }
 }
+
+.auth-switch { margin-top: 16px; color: #174e88; font-size: 13px; text-align: center; }
+.activation-panel { width: min(100%, 520px); }
+.activation-invitation { margin-block: 16px; padding: 14px; border-radius: 8px; background: #f7fafc; }
+.activation-meta { display: grid; gap: 8px; margin-top: 12px; }
+.activation-meta div { display: flex; justify-content: space-between; gap: 16px; }
+.activation-meta dt { color: #64778a; }
+.activation-meta dd { overflow-wrap: anywhere; text-align: right; }
+.password-rules { display: grid; gap: 5px; padding: 12px; border-radius: 7px; background: #f7fafc; color: #64778a; font-size: 13px; }
+.password-rules li { display: flex; gap: 7px; }
+.password-rules .met { color: #146446; }
+.overview-panel { max-width: 1180px; }
+.overview-stack { display: grid; gap: 20px; }
+.overview-scope { color: #526579; }
+.overview-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 10px; }
+.overview-stat { display: grid; gap: 4px; padding: 14px; border: 1px solid #e1e9f1; border-radius: 8px; background: #f8fbfe; }
+.overview-stat strong { font-size: 26px; color: #174e88; }
+.overview-stat span { color: #64778a; font-size: 13px; }
+.overview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.overview-quick-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.authorization-list { display: grid; gap: 8px; }
+.authorization-list li { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(120px, 1.4fr) auto; gap: 8px; padding: 8px; border-radius: 6px; background: #f7fafc; font-size: 13px; }
+.permission-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.permission-tags li { padding: 3px 7px; border-radius: 999px; background: #e7f1ff; color: #174e88; font-size: 12px; }
+.entity-page, .members-page { max-width: 1180px; }
+.entity-maintenance { min-width: 0; }
+.entity-maintenance h3, .tenant-detail .detail-section h3 { margin-bottom: 8px; }
+.entity-filters { grid-template-columns: minmax(180px, 1fr) 150px 180px auto; }
+.member-filters { grid-template-columns: minmax(220px, 1fr) 170px auto; }
+.member-detail, .entity-editor, .member-action { margin-top: 18px; }
+.member-action { padding-top: 14px; border-top: 1px solid #e1e9f1; }
+.member-action h4 { margin-bottom: 10px; font-size: 15px; font-weight: 650; }
+.member-detail h4 { margin-top: 16px; font-size: 15px; font-weight: 650; }
+.table-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tenant-table td .quiet-button, .tenant-table td .primary-button { white-space: nowrap; }
+.form-actions .quiet-button, .form-actions .primary-button { min-height: 34px; }
+
+@media (max-width: 900px) {
+  .entity-filters, .member-filters, .overview-columns { grid-template-columns: 1fr; }
+  .authorization-list li { grid-template-columns: 1fr; }
+}
+.password-classes { padding: 10px 12px; border-radius: 7px; background: #f7fafc; color: #64778a; font-size: 13px; }
+.password-classes ul { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
+.password-classes li { white-space: nowrap; }
+.password-classes .met { color: #146446; }
