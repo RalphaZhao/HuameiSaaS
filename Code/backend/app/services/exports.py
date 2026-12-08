@@ -16,7 +16,9 @@ from app.database.permissions import PermissionRepository
 from app.database.tenant_auth import TenantAuthRepository
 from app.database.tenant_operations import TenantOperationsRepository
 from app.models.security import ExportJob
-from app.services.access import AccessError, now_utc, record_failure, utc
+from app.services.access import (
+    AccessError, now_utc, record_failure, scope_allows_tenant_global, utc,
+)
 from app.services.auth import AuthService
 from app.services.reauth import ReauthService
 from app.services.tenant_auth import TenantAuthService
@@ -334,7 +336,7 @@ class ExportService:
                 "auth_epoch": int(account["auth_epoch"]),
             }
         context = TenantAuthService.require_session(TenantAuthRepository(connection), token)
-        if TENANT_EXPORT not in context.actions:
+        if TENANT_EXPORT not in context.actions or not scope_allows_tenant_global(context):
             raise _not_found()
         member = TenantAuthRepository(connection).find_session_member(
             context.tenant_id, context.member_id,

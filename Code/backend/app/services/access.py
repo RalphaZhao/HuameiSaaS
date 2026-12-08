@@ -117,18 +117,18 @@ def require_action(context: AccessContext, action: str) -> None:
 
 
 def scope_allows_organization(context: AccessContext | ActorContext, organization_id: str) -> bool:
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant" or str(scope.organization_id) == organization_id
         for scope in context.scopes
     )
 
 
 def scope_allows_tenant_global(context: AccessContext | ActorContext) -> bool:
-    return context.unrestricted or any(scope.scope_type == "tenant" for scope in context.scopes)
+    return getattr(context, "unrestricted", False) or any(scope.scope_type == "tenant" for scope in context.scopes)
 
 
 def scope_allows_organization_manage(context: AccessContext | ActorContext, organization_id: str) -> bool:
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant"
         or (
             str(scope.organization_id) == organization_id
@@ -139,7 +139,7 @@ def scope_allows_organization_manage(context: AccessContext | ActorContext, orga
 
 
 def scope_allows_store(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant"
         or (
             str(scope.organization_id) == organization_id
@@ -150,7 +150,7 @@ def scope_allows_store(context: AccessContext | ActorContext, organization_id: s
 
 
 def scope_allows_store_manage(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant"
         or (
             str(scope.organization_id) == organization_id
@@ -166,7 +166,7 @@ def scope_allows_department_manage(
 ) -> bool:
     if not store_id:
         return scope_allows_organization_manage(context, organization_id)
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant"
         or (
             str(scope.organization_id) == organization_id
@@ -185,7 +185,7 @@ def scope_allows_department_manage(
 def scope_allows_department(
     context: AccessContext | ActorContext, organization_id: str, store_id: str | None, department_id: str,
 ) -> bool:
-    return context.unrestricted or any(
+    return getattr(context, "unrestricted", False) or any(
         scope.scope_type == "tenant"
         or (
             str(scope.organization_id) == organization_id

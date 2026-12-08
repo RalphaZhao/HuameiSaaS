@@ -7,7 +7,9 @@ from app.database.auth import AuthRepository
 from app.database.permissions import PermissionRepository
 from app.database.tenant_auth import TenantAuthRepository
 from app.models.security import AuditEventDetail, AuditEventList, AuditEventSummary
-from app.services.access import AccessError, now_utc, utc
+from app.services.access import (
+    AccessError, now_utc, scope_allows_tenant_global, utc,
+)
 from app.services.actors import resolve_platform_actor
 from app.services.auth import AuthService
 from app.services.tenant_auth import TenantAuthService
@@ -30,7 +32,10 @@ class AuditService:
         with self._database.transaction() as connection:
             if tenant_id:
                 platform_actor = resolve_platform_actor(connection, token, tenant_id)
-                if TENANT_READ not in platform_actor.actions:
+                if (
+                    TENANT_READ not in platform_actor.actions
+                    or not scope_allows_tenant_global(platform_actor)
+                ):
                     raise _not_found()
                 tenant_ids = {tenant_id}
             else:
@@ -44,6 +49,10 @@ class AuditService:
                     tenant_ids = {
                         item for item in candidates
                         if TENANT_READ in permissions.tenant_actions(account["id"], item, now)
+                        and any(
+                            row["scope_type"] == "tenant"
+                            for row in permissions.tenant_scopes(account["id"], item, now)
+                        )
                     }
                     if not tenant_ids:
                         raise _not_found()
@@ -60,7 +69,7 @@ class AuditService:
     ) -> AuditEventList:
         with self._database.transaction() as connection:
             context = TenantAuthService.require_session(TenantAuthRepository(connection), token)
-            if TENANT_READ not in context.actions:
+            if TENANT_READ not in context.actions or not scope_allows_tenant_global(context):
                 raise _not_found()
             return self._list(
                 connection, {context.tenant_id}, action, outcome, actor, target,
@@ -71,7 +80,10 @@ class AuditService:
         with self._database.transaction() as connection:
             if tenant_id:
                 platform_actor = resolve_platform_actor(connection, token, tenant_id)
-                if TENANT_READ not in platform_actor.actions:
+                if (
+                    TENANT_READ not in platform_actor.actions
+                    or not scope_allows_tenant_global(platform_actor)
+                ):
                     raise _not_found()
                 tenant_ids = {tenant_id}
             else:
@@ -84,13 +96,17 @@ class AuditService:
                     tenant_ids = {
                         item for item in candidates
                         if TENANT_READ in permissions.tenant_actions(account["id"], item, now)
+                        and any(
+                            row["scope_type"] == "tenant"
+                            for row in permissions.tenant_scopes(account["id"], item, now)
+                        )
                     }
             return self._detail(connection, event_id, tenant_ids)
 
     def tenant_detail(self, event_id: int, token: str | None) -> AuditEventDetail:
         with self._database.transaction() as connection:
             context = TenantAuthService.require_session(TenantAuthRepository(connection), token)
-            if TENANT_READ not in context.actions:
+            if TENANT_READ not in context.actions or not scope_allows_tenant_global(context):
                 raise _not_found()
             return self._detail(connection, event_id, {context.tenant_id})
 

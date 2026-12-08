@@ -362,6 +362,27 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
         })
         self.assertEqual(login.status_code, 200, login.text)
 
+    async def test_narrow_scope_cannot_read_tenant_policy_audit_or_export(self) -> None:
+        _, narrow_client = await self.create_active_member(
+            "narrow-security-" + uuid4().hex[:8], scope_type="store",
+            store_id=self.store_id,
+        )
+        policy = await narrow_client.get("/tenant/security/policy")
+        self.assertEqual((policy.status_code, policy.json()["code"]), (
+            404, "RESOURCE_NOT_FOUND",
+        ))
+        audit = await narrow_client.get("/tenant/audit-events")
+        self.assertEqual((audit.status_code, audit.json()["code"]), (
+            404, "RESOURCE_NOT_FOUND",
+        ))
+        export = await narrow_client.post(
+            "/tenant/exports/audit-events", json={},
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual((export.status_code, export.json()["code"]), (
+            404, "RESOURCE_NOT_FOUND",
+        ))
+
     async def test_admin_session_scope_and_revoke_once(self) -> None:
         second_name = "session-target-" + uuid4().hex[:8]
         create_platform_account(self.database, second_name, "会话目标", self.password)

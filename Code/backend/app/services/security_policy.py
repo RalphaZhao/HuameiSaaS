@@ -6,7 +6,9 @@ from app.database.permissions import PermissionRepository
 from app.database.security_policies import SecurityPolicyRepository
 from app.database.tenant_auth import TenantAuthRepository
 from app.models.security import PolicyUpdate, SecurityPolicy
-from app.services.access import AccessError, now_utc, record_failure, utc
+from app.services.access import (
+    AccessError, now_utc, record_failure, scope_allows_tenant_global, utc,
+)
 from app.services.actors import resolve_platform_actor
 from app.services.auth import AuthService
 from app.services.reauth import ReauthService
@@ -32,14 +34,14 @@ class SecurityPolicyService:
     def tenant_policy_for_platform(self, tenant_id: str, token: str | None) -> SecurityPolicy:
         with self._database.transaction() as connection:
             actor = resolve_platform_actor(connection, token, tenant_id)
-            if TENANT_READ not in actor.actions:
+            if TENANT_READ not in actor.actions or not scope_allows_tenant_global(actor):
                 raise _not_found()
             return _policy_view(SecurityPolicyRepository(connection).tenant_policy(tenant_id))
 
     def tenant_policy(self, token: str | None) -> SecurityPolicy:
         with self._database.transaction() as connection:
             context = TenantAuthService.require_session(TenantAuthRepository(connection), token)
-            if TENANT_READ not in context.actions:
+            if TENANT_READ not in context.actions or not scope_allows_tenant_global(context):
                 raise _not_found()
             return _policy_view(SecurityPolicyRepository(connection).tenant_policy(context.tenant_id))
 
@@ -92,7 +94,10 @@ class SecurityPolicyService:
                     actor_type = "platform"
                     actor_account_id = account["id"]
                     platform_actor = resolve_platform_actor(connection, token, tenant_id)
-                    if TENANT_MANAGE not in platform_actor.actions:
+                    if (
+                        TENANT_MANAGE not in platform_actor.actions
+                        or not scope_allows_tenant_global(platform_actor)
+                    ):
                         raise _not_found()
                     policy = policies.tenant_policy(tenant_id, for_update=True)
                     auth_epoch = _account_epoch(connection, platform_actor.account_id)
@@ -104,7 +109,7 @@ class SecurityPolicyService:
                     )
                     actor_type = "tenant"
                     actor_member_id = context.member_id
-                    if TENANT_MANAGE not in context.actions:
+                    if TENANT_MANAGE not in context.actions or not scope_allows_tenant_global(context):
                         raise _not_found()
                     member = TenantAuthRepository(connection).find_session_member(
                         context.tenant_id, context.member_id,
