@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 from uuid import uuid4
@@ -8,7 +9,7 @@ from pydantic import ValidationError
 
 from app.main import create_app
 from app.models.access import DepartmentCreate, MemberScopeReplace
-from app.services.access import access_permissions
+from app.services.access import access_permissions, record_failure
 from app.services.tenancy_rules import TENANT_ADMIN_ACTIONS
 
 
@@ -32,6 +33,26 @@ class AccessUnitTests(IsolatedAsyncioTestCase):
                 "version": 1, "roleId": str(uuid4()), "organizationId": str(uuid4()),
                 "storeId": None, "departmentId": str(uuid4()),
             })
+
+    def test_failure_audit_log_is_structured_and_non_sensitive(self) -> None:
+        class BrokenDatabase:
+            @contextmanager
+            def transaction(self):
+                raise RuntimeError("database unavailable")
+                yield
+
+        with self.assertLogs("app.services.access", level="WARNING") as captured:
+            record_failure(
+                BrokenDatabase(), request_id="test-request", action="tenant.member.status",
+                target_type="tenant_member", target_id="secret-target", outcome="rejected",
+                reason="LAST_ADMIN_PROTECTED:private detail", tenant_id="tenant-id",
+                actor_member_id="member-id",
+            )
+        output = captured.output[0]
+        self.assertIn("failure_audit_write_failed", output)
+        self.assertIn("LAST_ADMIN_PROTECTED", output)
+        self.assertNotIn("secret-target", output)
+        self.assertNotIn("member-id", output)
 
     async def test_access_routes_enforce_headers_and_no_store_without_database(self) -> None:
         with patch.dict(os.environ, {}):

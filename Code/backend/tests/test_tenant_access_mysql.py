@@ -68,6 +68,14 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "SELECT id FROM tenant_organizations WHERE tenant_id = %s ORDER BY created_at LIMIT 1",
             (self.tenant_id,),
         )["id"]
+        self.initial_store_id = self.one(
+            "SELECT id FROM tenant_stores WHERE tenant_id = %s ORDER BY created_at LIMIT 1",
+            (self.tenant_id,),
+        )["id"]
+        self.initial_department_id = self.one(
+            "SELECT id FROM tenant_departments WHERE tenant_id = %s ORDER BY created_at LIMIT 1",
+            (self.tenant_id,),
+        )["id"]
         status = await self.platform.post(f"/platform/tenants/{self.tenant_id}/status", json={
             "version": 1, "status": "active", "reason": "B3 测试启用",
         })
@@ -229,6 +237,19 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         verify = await self.tenant.post("/tenant/auth/invitations/verify", json={"token": token})
         self.assertEqual(verify.status_code, 200, verify.text)
 
+        weak = await self.client()
+        weak_response = await weak.post("/tenant/auth/invitations/activate", json={
+            "token": token, "password": "weakpass1234",
+        })
+        self.assertEqual(
+            (weak_response.status_code, weak_response.json()["code"]),
+            (422, "PASSWORD_POLICY"),
+        )
+        still_pending = self.one(
+            "SELECT status FROM tenant_invitations WHERE id = %s", (invitation_id,),
+        )["status"]
+        self.assertEqual(still_pending, "pending")
+
         first, second = await self.client(), await self.client()
         responses = await asyncio.gather(
             first.post("/tenant/auth/invitations/activate", json={"token": token, "password": self.password}),
@@ -239,6 +260,12 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "SELECT COUNT(*) AS total FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s",
             (self.tenant_id, body["member"]["id"]),
         )["total"], 1)
+        files_before = len(list(self.delivery_dir.glob("*.json")))
+        duplicate = await self.tenant.post("/tenant/members", json=member_payload, headers={
+            "Idempotency-Key": str(uuid4()),
+        })
+        self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "MEMBER_CONFLICT"))
+        self.assertEqual(len(list(self.delivery_dir.glob("*.json"))), files_before)
         used = await self.tenant.post("/tenant/auth/invitations/activate", json={
             "token": token, "password": self.password,
         })
@@ -391,6 +418,185 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertIsNotNone(failure_audit["actor_member_id"])
         self.assertEqual(failure_audit["reason"], "LAST_ADMIN_PROTECTED")
         self.assertIsNotNone(failure_audit["request_id"])
+
+    async def test_narrow_store_and_department_scope_management(self) -> None:
+        async def create_scoped_client(label: str, store_id: str | None, department_id: str | None):
+            response = await self.tenant.post("/tenant/members", json={
+                "username": label + "-" + secrets.token_hex(4), "displayName": label,
+                "contact": "13200000000", "roleId": self.role_id,
+                "organizationId": self.initial_org_id, "storeId": store_id,
+                "departmentId": department_id,
+            }, headers={"Idempotency-Key": str(uuid4())})
+            self.assertEqual(response.status_code, 201, response.text)
+            invitation_id = response.json()["invitation"]["id"]
+            token = json.loads(
+                (self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json").read_text(encoding="utf-8")
+            )["token"]
+            client = await self.client()
+            activation = await client.post("/tenant/auth/invitations/activate", json={
+                "token": token, "password": self.password,
+            })
+            self.assertEqual(activation.status_code, 200, activation.text)
+            return client
+
+        store_client = await create_scoped_client("store-scope", self.initial_store_id, None)
+        org_version = self.one(
+            "SELECT version FROM tenant_organizations WHERE id = %s", (self.initial_org_id,),
+        )["version"]
+        self.assertEqual((await store_client.post("/tenant/organizations", json={
+            "code": "DENIED-ORG", "name": "Denied",
+        })).status_code, 404)
+        self.assertEqual((await store_client.patch(f"/tenant/organizations/{self.initial_org_id}", json={
+            "version": org_version, "code": "ORG-DENIED", "name": "Denied",
+        })).status_code, 404)
+        self.assertEqual((await store_client.post(f"/tenant/organizations/{self.initial_org_id}/status", json={
+            "version": org_version, "status": "disabled", "reason": "denied",
+        })).status_code, 404)
+        self.assertEqual((await store_client.post("/tenant/stores", json={
+            "organizationId": self.initial_org_id, "code": "DENIED-STORE", "name": "Denied",
+            "address": "Denied", "confirmedBy": "Denied",
+        })).status_code, 404)
+        org_grant = await store_client.post("/tenant/members", json={
+            "username": "denied-grant-" + secrets.token_hex(4), "displayName": "Denied",
+            "contact": "13100000000", "roleId": self.role_id,
+            "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual((org_grant.status_code, org_grant.json()["code"]), (403, "SCOPE_EXPANSION_DENIED"))
+
+        department_client = await create_scoped_client(
+            "department-scope", self.initial_store_id, self.initial_department_id,
+        )
+        store_version = self.one(
+            "SELECT version FROM tenant_stores WHERE id = %s", (self.initial_store_id,),
+        )["version"]
+        self.assertEqual((await department_client.patch(f"/tenant/stores/{self.initial_store_id}", json={
+            "version": store_version, "organizationId": self.initial_org_id,
+            "code": "DENIED-STORE", "name": "Denied", "address": "Denied", "confirmedBy": "Denied",
+        })).status_code, 404)
+        self.assertEqual((await department_client.post("/tenant/departments", json={
+            "organizationId": self.initial_org_id, "storeId": self.initial_store_id,
+            "code": "DENIED-DEPT", "name": "Denied", "scope": "store",
+        })).status_code, 404)
+
+        second_store = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/stores", json={
+                "organizationId": self.initial_org_id, "code": "SECOND-STORE",
+                "name": "Second Store", "address": "Second", "confirmedBy": "Tester",
+            },
+        )
+        self.assertEqual(second_store.status_code, 201, second_store.text)
+        department = self.one(
+            "SELECT code, name, version FROM tenant_departments WHERE id = %s",
+            (self.initial_department_id,),
+        )
+        mismatch = await self.platform.patch(
+            f"/platform/tenants/{self.tenant_id}/departments/{self.initial_department_id}",
+            json={
+                "version": department["version"], "organizationId": self.initial_org_id,
+                "storeId": second_store.json()["id"], "code": department["code"],
+                "name": department["name"], "scope": "store",
+            },
+        )
+        self.assertEqual(mismatch.status_code, 404)
+
+    async def test_last_admin_locking_invited_and_concurrent_stop(self) -> None:
+        invited = await self.tenant.post("/tenant/members", json={
+            "username": "invited-admin-" + secrets.token_hex(4), "displayName": "Invited Admin",
+            "contact": "13000000000", "roleId": self.role_id,
+            "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(invited.status_code, 201, invited.text)
+        invited_id = invited.json()["member"]["id"]
+        invited_detail = await self.tenant.get(f"/tenant/members/{invited_id}")
+        activated_by_status = await self.tenant.post(f"/tenant/members/{invited_id}/status", json={
+            "version": invited_detail.json()["version"], "status": "active", "reason": "bypass",
+        })
+        self.assertEqual(
+            (activated_by_status.status_code, activated_by_status.json()["code"]),
+            (409, "INVITATION_REQUIRED"),
+        )
+        initial = await self.tenant.get(f"/tenant/members/{self.initial_member_id}")
+        protected = await self.tenant.post(f"/tenant/members/{self.initial_member_id}/status", json={
+            "version": initial.json()["version"], "status": "disabled", "reason": "handover",
+        })
+        self.assertEqual((protected.status_code, protected.json()["code"]), (409, "LAST_ADMIN_PROTECTED"))
+        narrowed = await self.tenant.put(f"/tenant/members/{self.initial_member_id}/scope", json={
+            "version": initial.json()["version"], "roleId": self.role_id,
+            "organizationId": self.initial_org_id, "storeId": self.initial_store_id,
+        })
+        self.assertEqual(narrowed.status_code, 409, narrowed.text)
+        self.assertEqual(narrowed.json()["code"], "LAST_ADMIN_PROTECTED")
+        shortened = await self.tenant.put(f"/tenant/members/{self.initial_member_id}/scope", json={
+            "version": initial.json()["version"], "roleId": self.role_id,
+            "organizationId": self.initial_org_id, "validUntil": "2027-12-31",
+        })
+        self.assertEqual(shortened.status_code, 409, shortened.text)
+        self.assertEqual(shortened.json()["code"], "LAST_ADMIN_PROTECTED")
+
+        second = await self.tenant.post("/tenant/members", json={
+            "username": "second-admin-" + secrets.token_hex(4), "displayName": "Second Admin",
+            "contact": "12900000000", "roleId": self.role_id,
+            "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(second.status_code, 201, second.text)
+        second_id = second.json()["member"]["id"]
+        second_invitation = second.json()["invitation"]["id"]
+        second_token = json.loads(
+            (self.delivery_dir / f"{self.tenant_id}--{second_invitation}.json").read_text(encoding="utf-8")
+        )["token"]
+        second_client = await self.client()
+        self.assertEqual((await second_client.post("/tenant/auth/invitations/activate", json={
+            "token": second_token, "password": self.password,
+        })).status_code, 200)
+        current_initial = await self.tenant.get(f"/tenant/members/{self.initial_member_id}")
+        current_second = await self.tenant.get(f"/tenant/members/{second_id}")
+        responses = await asyncio.gather(
+            self.tenant.post(f"/tenant/members/{second_id}/status", json={
+                "version": current_second.json()["version"], "status": "disabled", "reason": "mutual-a",
+            }),
+            second_client.post(f"/tenant/members/{self.initial_member_id}/status", json={
+                "version": current_initial.json()["version"], "status": "disabled", "reason": "mutual-b",
+            }),
+        )
+        self.assertEqual(sum(response.status_code == 200 for response in responses), 1)
+        rejected = next(response for response in responses if response.status_code != 200)
+        self.assertIn(rejected.status_code, {401, 409}, rejected.text)
+        if rejected.status_code == 409:
+            self.assertEqual(rejected.json()["code"], "LAST_ADMIN_PROTECTED")
+        active_admins = self.one(
+            "SELECT COUNT(DISTINCT member.id) AS total FROM tenant_members AS member "
+            "JOIN tenant_member_grants AS grant_row ON grant_row.tenant_id = member.tenant_id "
+            "AND grant_row.member_id = member.id AND grant_row.status = 'active' "
+            "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
+            "WHERE member.tenant_id = %s AND member.status = 'active' AND role.code = 'tenant_admin' "
+            "AND grant_row.valid_until > UTC_TIMESTAMP(6)",
+            (self.tenant_id,),
+        )["total"]
+        self.assertEqual(active_admins, 1)
+
+    async def test_platform_overview_aggregates_more_than_one_thousand_tenants(self) -> None:
+        assign_platform_role(self.database, self.platform_username, "platform_admin")
+        now = self.one("SELECT UTC_TIMESTAMP(6) AS now")["now"]
+        rows = []
+        for index in range(1005):
+            suffix = f"bulk-{index}-{secrets.token_hex(2)}"
+            rows.append((
+                str(uuid4()), suffix.upper(), suffix.upper(), suffix, suffix,
+                "SUBJECT-" + suffix, "SUBJECT-" + suffix.upper(), "Tester", "13800000000",
+                "2026-01-01", "2030-12-31", self.platform_account_id, now, now,
+            ))
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO tenants "
+                "(id, code, normalized_code, name, legal_name, subject_identifier, "
+                "normalized_subject_identifier, contact_name, contact_phone, valid_from, valid_until, "
+                "status, version, created_by, created_at, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'active', 1, %s, %s, %s)",
+                rows,
+            )
+        overview = await self.platform.get("/platform/overview")
+        self.assertEqual(overview.status_code, 200, overview.text)
+        self.assertGreater(overview.json()["tenants"], 1000)
 
     async def test_workspace_and_overview_scope(self) -> None:
         workspace = await self.tenant.get("/tenant/workspace")

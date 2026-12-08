@@ -89,11 +89,13 @@ class TenantContractTests(IsolatedAsyncioTestCase):
                 raise RuntimeError("audit unavailable")
                 yield
 
-        TenantService(BrokenDatabase())._record_failure(
-            request_id=str(uuid4()), actor_account_id=str(uuid4()), tenant_id=None,
-            action="tenant.onboard", target_type="tenant_code", target_id="TEST",
-            outcome="failed", reason="TENANT_CONFLICT",
-        )
+        with self.assertLogs("app.services.tenants", level="WARNING") as captured:
+            TenantService(BrokenDatabase())._record_failure(
+                request_id=str(uuid4()), actor_account_id=str(uuid4()), tenant_id=None,
+                action="tenant.onboard", target_type="tenant_code", target_id="TEST",
+                outcome="failed", reason="TENANT_CONFLICT",
+            )
+        self.assertIn("failure_audit_write_failed", captured.output[0])
 
     def test_status_matrix_is_closed_and_terminal(self) -> None:
         self.assertTrue(can_transition("pending", "active"))
