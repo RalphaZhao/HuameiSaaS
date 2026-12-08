@@ -1,5 +1,6 @@
 import os
 from unittest import IsolatedAsyncioTestCase
+from contextlib import contextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -8,7 +9,11 @@ from pydantic import ValidationError
 
 from app.main import create_app
 from app.models.tenants import OnboardingRequest
-from app.services.tenancy_rules import TENANT_TRANSITIONS, can_transition, canonical_request_digest
+from app.services.tenancy_rules import (
+    PLATFORM_TENANT_MEMBER_READ, TENANT_ADMIN_ACTIONS, TENANT_MEMBER_READ,
+    TENANT_TRANSITIONS, can_transition, canonical_request_digest,
+)
+from app.services.tenants import TenantService
 
 
 def onboarding_payload() -> dict:
@@ -70,6 +75,25 @@ class TenantContractTests(IsolatedAsyncioTestCase):
         payload["unexpected"] = True
         with self.assertRaises(ValidationError):
             OnboardingRequest.model_validate(payload)
+
+    def test_platform_and_tenant_member_read_actions_are_distinct(self) -> None:
+        self.assertEqual(PLATFORM_TENANT_MEMBER_READ, "platform.tenant.member.read")
+        self.assertEqual(TENANT_MEMBER_READ, "tenant.member.read")
+        self.assertIn(TENANT_MEMBER_READ, TENANT_ADMIN_ACTIONS)
+        self.assertNotIn(PLATFORM_TENANT_MEMBER_READ, TENANT_ADMIN_ACTIONS)
+
+    def test_failure_audit_database_error_is_safely_ignored(self) -> None:
+        class BrokenDatabase:
+            @contextmanager
+            def transaction(self):
+                raise RuntimeError("audit unavailable")
+                yield
+
+        TenantService(BrokenDatabase())._record_failure(
+            request_id=str(uuid4()), actor_account_id=str(uuid4()), tenant_id=None,
+            action="tenant.onboard", target_type="tenant_code", target_id="TEST",
+            outcome="failed", reason="TENANT_CONFLICT",
+        )
 
     def test_status_matrix_is_closed_and_terminal(self) -> None:
         self.assertTrue(can_transition("pending", "active"))

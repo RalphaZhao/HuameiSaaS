@@ -31,9 +31,9 @@ from app.services.tenancy_rules import (
     PLATFORM_ONBOARD,
     PLATFORM_READ,
     PLATFORM_STATUS,
+    PLATFORM_TENANT_MEMBER_READ,
     PLATFORM_UPDATE,
     TENANT_ADMIN_ACTIONS,
-    TENANT_MEMBER_READ,
     can_transition,
     canonical_request_digest,
     normalize_code,
@@ -61,11 +61,15 @@ class TenantService:
     ) -> None:
         if actor_account_id is None:
             return
-        with self._database.transaction() as connection:
-            TenantRepository(connection).audit(
-                request_id, actor_account_id, tenant_id, action, target_type, target_id,
-                outcome, _now(), reason=_reason(reason), before=before, after=after,
-            )
+        try:
+            with self._database.transaction() as connection:
+                TenantRepository(connection).audit(
+                    request_id, actor_account_id, tenant_id, action, target_type, target_id,
+                    outcome, _now(), reason=_reason(reason), before=before, after=after,
+                )
+        except Exception:
+            # Failure auditing must never replace the original business error.
+            return
 
     def capabilities(self, token: str | None) -> CapabilitiesResponse:
         with self._database.transaction() as connection:
@@ -95,7 +99,7 @@ class TenantService:
             actions = PermissionRepository(connection).tenant_actions(account["id"], tenant_id, now)
             if row is None or PLATFORM_READ not in actions:
                 raise _not_found()
-            can_read_members = TENANT_MEMBER_READ in actions
+            can_read_members = PLATFORM_TENANT_MEMBER_READ in actions
             members = []
             if can_read_members:
                 for item in repo.list_members(tenant_id):

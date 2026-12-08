@@ -32,6 +32,33 @@ EXPECTED_TABLES = {
     "audit_events", "schema_migrations",
 }
 
+PLATFORM_MEMBER_READ = "platform.tenant.member.read"
+TENANT_MEMBER_READ = "tenant.member.read"
+PLATFORM_ROLE_ACTION_SETS = {
+    "platform_admin": {
+        "platform.tenant.onboard", "platform.tenant.read_all", "platform.tenant.read",
+        "platform.tenant.update", "platform.tenant.status", PLATFORM_MEMBER_READ,
+        "tenant.member.read", "tenant.member.manage", "tenant.role.read",
+        "tenant.role.manage", "tenant.invitation.issue",
+    },
+    "platform_operator": {
+        "platform.tenant.onboard", "platform.tenant.read", "platform.tenant.update",
+        "platform.tenant.status", PLATFORM_MEMBER_READ, "tenant.member.read",
+        "tenant.role.read", "tenant.invitation.issue",
+    },
+    "platform_viewer": {
+        "platform.tenant.read", PLATFORM_MEMBER_READ, "tenant.member.read", "tenant.role.read",
+    },
+    "platform_auditor": {
+        "platform.tenant.read_all", "platform.tenant.read", PLATFORM_MEMBER_READ,
+        "tenant.member.read", "tenant.role.read",
+    },
+}
+TENANT_ADMIN_ACTION_SET = {
+    TENANT_MEMBER_READ, "tenant.member.manage", "tenant.role.read", "tenant.role.manage",
+    "tenant.invitation.issue",
+}
+
 
 @skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
 class TenantMySQLTests(IsolatedAsyncioTestCase):
@@ -113,6 +140,16 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             cursor.execute(sql, parameters)
             return list(cursor.fetchall())
 
+    def platform_role_actions(self, role_code: str) -> set[str]:
+        rows = self.all(
+            "SELECT permission.code FROM platform_roles AS role "
+            "JOIN platform_role_actions AS role_action ON role_action.role_id = role.id "
+            "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+            "WHERE role.code = %s",
+            (role_code,),
+        )
+        return {row["code"] for row in rows}
+
     def create_read_only_role(self) -> str:
         role_code = "tenant-read-" + secrets.token_hex(6)
         with self.database.transaction() as connection, connection.cursor() as cursor:
@@ -147,10 +184,18 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         ))
         action_count = self.one(
             "SELECT COUNT(*) AS total FROM permission_actions "
-            "WHERE code IN ('platform.tenant.onboard', 'platform.tenant.update', "
-            "'platform.tenant.member.read')",
+            "WHERE code IN ('platform.tenant.onboard', 'platform.tenant.update', %s)",
+            (PLATFORM_MEMBER_READ,),
         )
         self.assertEqual(action_count["total"], 3)
+        for role_code, expected in PLATFORM_ROLE_ACTION_SETS.items():
+            self.assertEqual(self.platform_role_actions(role_code), expected, role_code)
+        self.assertEqual(self.one(
+            "SELECT COUNT(*) AS total FROM tenant_role_actions AS role_action "
+            "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+            "WHERE permission.code = %s",
+            (PLATFORM_MEMBER_READ,),
+        )["total"], 0)
 
     async def test_migration_revalidates_existing_first_batch_tables(self) -> None:
         with self.database.transaction() as connection, connection.cursor() as cursor:
@@ -192,11 +237,15 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             "SELECT id FROM tenant_roles WHERE tenant_id = %s AND code = 'tenant_admin'", (tenant_id,),
         )
         self.assertIsNotNone(role)
-        role_actions = self.one(
-            "SELECT COUNT(*) AS total FROM tenant_role_actions WHERE tenant_id = %s AND role_id = %s",
+        role_action_rows = self.all(
+            "SELECT permission.code FROM tenant_role_actions AS role_action "
+            "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+            "WHERE role_action.tenant_id = %s AND role_action.role_id = %s",
             (tenant_id, role["id"]),
         )
-        self.assertGreaterEqual(role_actions["total"], 5)
+        tenant_admin_codes = {row["code"] for row in role_action_rows}
+        self.assertEqual(tenant_admin_codes, TENANT_ADMIN_ACTION_SET)
+        self.assertNotIn(PLATFORM_MEMBER_READ, tenant_admin_codes)
         grant = self.one(
             "SELECT status FROM tenant_member_grants WHERE tenant_id = %s AND member_id = %s",
             (tenant_id, result["memberId"]),

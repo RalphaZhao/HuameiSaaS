@@ -11,7 +11,8 @@ PLATFORM_READ_ALL = "platform.tenant.read_all"
 PLATFORM_READ = "platform.tenant.read"
 PLATFORM_UPDATE = "platform.tenant.update"
 PLATFORM_STATUS = "platform.tenant.status"
-TENANT_MEMBER_READ = "platform.tenant.member.read"
+PLATFORM_TENANT_MEMBER_READ = "platform.tenant.member.read"
+TENANT_MEMBER_READ = "tenant.member.read"
 TENANT_ADMIN_ACTIONS = (
     TENANT_MEMBER_READ,
     "tenant.member.manage",
