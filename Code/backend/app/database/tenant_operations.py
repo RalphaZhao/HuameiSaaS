@@ -582,6 +582,15 @@ class TenantOperationsRepository:
             raise RuntimeError("租户幂等记录写入失败")
         return row
 
+    def idempotency_record(
+        self, tenant_id: str, actor_type: str, actor_key: str, idempotency_key: str,
+    ) -> dict | None:
+        return self._one(
+            "SELECT id FROM tenant_idempotency_keys WHERE tenant_id = %s AND actor_type = %s "
+            "AND actor_key = %s AND idempotency_key = %s",
+            (tenant_id, actor_type, actor_key, idempotency_key),
+        )
+
     def complete_idempotency(self, record_id: str, response_status: int, body: dict, now: datetime) -> None:
         self._write(
             "UPDATE tenant_idempotency_keys SET status = 'completed', response_status = %s, "
