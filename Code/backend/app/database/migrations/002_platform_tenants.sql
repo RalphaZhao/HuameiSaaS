@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS tenant_departments (
     created_at DATETIME(6) NOT NULL,
     updated_at DATETIME(6) NOT NULL,
     UNIQUE KEY uq_tenant_departments_code (tenant_id, organization_id, normalized_code),
+    UNIQUE KEY uq_tenant_departments_scope (tenant_id, organization_id, id),
     INDEX ix_tenant_departments_store (tenant_id, organization_id, store_id),
     CONSTRAINT fk_tenant_departments_organization FOREIGN KEY (tenant_id, organization_id)
         REFERENCES tenant_organizations(tenant_id, id),
