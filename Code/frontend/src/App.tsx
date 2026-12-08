@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
+import { OverviewPage } from './OverviewPage'
 import { SessionsPage, type SessionApi } from './SessionsPage'
 import { TenantsPage } from './TenantsPage'
 import { WorkspaceShell } from './WorkspaceShell'
 import { accessError, tenantAuth } from './access'
 import { ApiError, auth, authError, type Account } from './auth'
-import { groups as platformGroups, homePage as platformHome, pages as platformPages, type Page } from './pages'
+import { groups as platformGroups, homePage as platformHome, pages as platformPages } from './pages'
 import { tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
 
 type WorkspaceSession =
@@ -24,6 +25,8 @@ const tenantSessionApi: SessionApi = {
   sessions: tenantAuth.sessions,
   revoke: tenantAuth.revoke,
 }
+
+const platformQuickLinks = platformPages.filter((page) => page.name === 'tenants' || page.name === 'sessions')
 
 function loginEntry(pathname: string): LoginEntry | undefined {
   if (pathname === '/login' || pathname === '/login/platform') return 'platform'
@@ -155,25 +158,12 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
       {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
       {current.name === 'platform-overview' && (
-        <PlatformOverview account={account} />
+        <OverviewPage audience="platform" quickLinks={platformQuickLinks} onExpired={onExpired} />
       )}
     </WorkspaceShell>
   )
 }
 
-function PlatformOverview({ account }: { account: Account }) {
-  return (
-    <section className="panel overview-panel" aria-labelledby="platform-overview-heading">
-      <p className="eyebrow">平台管理范围</p>
-      <h2 id="platform-overview-heading">平台总览</h2>
-      <p>当前身份：{account.displayName}（@{account.username}）</p>
-      <div className="overview-quick-links">
-        <Link className="primary-button inline-block" to="/tenants">管理入驻租户</Link>
-        <Link className="quiet-button inline-block" to="/sessions">查看本人会话</Link>
-      </div>
-    </section>
-  )
-}
 
 function TenantWorkspace({ account, onExpired, onLoggedOut }: {
   account: Account
@@ -234,31 +224,19 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
   const groups = tenantGroups(workspace)
   const current = groups.flatMap((group) => group.pages).find((page) => page.path === pathname)
   if (!current) return <Navigate to={tenantHomePage.path} replace />
+  const quickLinks = groups.flatMap((group) => group.pages).filter((page) => page.path !== tenantHomePage.path)
 
   return (
     <WorkspaceShell account={{ ...account, displayName: workspace.account.displayName }} groups={groups}
       current={current} storageKey={`huamei.tenant.${workspace.tenant.id}.tabs`} brand={`${workspace.tenant.name} 租户后台`}
       onExpired={onExpired} onLogout={logout}>
-      {current.name === 'tenant-overview' && <TenantOverview workspace={workspace} groups={groups} />}
+      {current.name === 'tenant-overview' && (
+        <OverviewPage audience="tenant" workspace={workspace} quickLinks={quickLinks} onExpired={onExpired} />
+      )}
       {current.name === 'tenant-sessions' && <SessionsPage onExpired={onExpired} api={tenantSessionApi} />}
       {current.name.startsWith('tenant-') && current.name !== 'tenant-overview' && current.name !== 'tenant-sessions' && (
         <section className="panel overview-panel"><p role="status">{current.title}功能正在准备中。</p></section>
       )}
     </WorkspaceShell>
-  )
-}
-
-function TenantOverview({ workspace, groups }: { workspace: TenantWorkspace; groups: ReturnType<typeof tenantGroups> }) {
-  const quickLinks = groups.flatMap((group) => group.pages).filter((page) => page.path !== tenantHomePage.path)
-  return (
-    <section className="panel overview-panel" aria-labelledby="tenant-overview-heading">
-      <p className="eyebrow">租户范围 · {workspace.tenant.code}</p>
-      <h2 id="tenant-overview-heading">{workspace.tenant.name}</h2>
-      <p>当前身份：{workspace.account.displayName}（@{workspace.account.username}）</p>
-      <p>可见范围：{workspace.visibleScopes.length} 个</p>
-      <div className="overview-quick-links">
-        {quickLinks.map((page: Page) => <Link className="quiet-button inline-block" to={page.path} key={page.path}>{page.title}</Link>)}
-      </div>
-    </section>
   )
 }
