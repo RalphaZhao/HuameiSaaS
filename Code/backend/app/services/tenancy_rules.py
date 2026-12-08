@@ -1,0 +1,67 @@
+import hashlib
+import json
+import unicodedata
+from typing import Any
+
+from app.models.tenants import TenantOnboardingRequest
+
+
+PLATFORM_ONBOARD = "platform.tenant.onboard"
+PLATFORM_READ_ALL = "platform.tenant.read_all"
+PLATFORM_READ = "platform.tenant.read"
+PLATFORM_UPDATE = "platform.tenant.update"
+PLATFORM_STATUS = "platform.tenant.status"
+TENANT_MEMBER_READ = "tenant.member.read"
+TENANT_ADMIN_ACTIONS = (
+    "tenant.member.read",
+    "tenant.member.manage",
+    "tenant.role.read",
+    "tenant.role.manage",
+    "tenant.invitation.issue",
+)
+
+TENANT_TRANSITIONS: dict[str, frozenset[str]] = {
+    "pending": frozenset({"trial", "active", "disabled"}),
+    "trial": frozenset({"active", "restricted", "disabled"}),
+    "active": frozenset({"trial", "restricted", "disabled"}),
+    "restricted": frozenset({"trial", "active", "disabled"}),
+    "disabled": frozenset({"active", "exited"}),
+    "exited": frozenset(),
+}
+
+
+def normalize_code(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).strip().upper()
+
+
+def normalize_identifier(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).strip().upper()
+
+
+def normalize_username(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).strip().lower()
+
+
+def normalized_onboarding_payload(data: TenantOnboardingRequest) -> dict[str, Any]:
+    payload = data.model_dump(mode="json", by_alias=True)
+    payload["tenant"]["code"] = normalize_code(payload["tenant"]["code"])
+    payload["tenant"]["subjectIdentifier"] = normalize_identifier(payload["tenant"]["subjectIdentifier"])
+    payload["organization"]["code"] = normalize_code(payload["organization"]["code"])
+    payload["store"]["code"] = normalize_code(payload["store"]["code"])
+    payload["department"]["code"] = normalize_code(payload["department"]["code"])
+    payload["administrator"]["username"] = normalize_username(payload["administrator"]["username"])
+    return payload
+
+
+def canonical_request_digest(data: TenantOnboardingRequest) -> bytes:
+    encoded = json.dumps(
+        normalized_onboarding_payload(data),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).digest()
+
+
+def can_transition(current: str, target: str) -> bool:
+    return target in TENANT_TRANSITIONS.get(current, frozenset())
