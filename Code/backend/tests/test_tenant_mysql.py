@@ -51,6 +51,16 @@ B3_READ_ACTIONS = {
 }
 B4_GRANT_ACTIONS = {"tenant.member.grant.read", "tenant.member.grant.manage"}
 B4_ROLE_ACTIONS = {"access.action.read", "access.role.read"}
+B5_PLATFORM_ADMIN = {"platform.security.policy.read", "platform.security.policy.manage", "platform.session.manage", "platform.audit.read", "platform.audit.export", "platform.recovery.manage", "tenant.security.policy.read", "tenant.security.policy.manage", "tenant.session.manage", "tenant.audit.read", "tenant.audit.export", "tenant.recovery.manage"}
+B5_PLATFORM_OPERATOR = {
+    "platform.security.policy.read", "platform.session.manage", "platform.audit.read",
+    "tenant.security.policy.read", "tenant.audit.read",
+}
+B5_PLATFORM_READ = {
+    "platform.security.policy.read", "platform.audit.read",
+    "tenant.security.policy.read", "tenant.audit.read",
+}
+B5_TENANT_ADMIN = {"tenant.security.policy.read", "tenant.security.policy.manage", "tenant.session.manage", "tenant.audit.read", "tenant.audit.export", "tenant.recovery.manage"}
 B4_PLATFORM_ADMIN = B4_ROLE_ACTIONS | {"access.role.manage", "access.effective.check", "platform.account.read", "platform.account.manage"} | B4_GRANT_ACTIONS
 B4_PLATFORM_OPERATOR = B4_PLATFORM_ADMIN - {"platform.account.manage"}
 B4_PLATFORM_READ = B4_ROLE_ACTIONS | {"platform.account.read", "access.effective.check"}
@@ -60,28 +70,28 @@ PLATFORM_ROLE_ACTION_SETS = {
         "platform.tenant.update", "platform.tenant.status", PLATFORM_MEMBER_READ,
         "tenant.member.read", "tenant.member.manage", "tenant.role.read",
         "tenant.role.manage", "tenant.invitation.issue", "platform.overview.read",
-        *B3_MANAGE_ACTIONS, *B4_PLATFORM_ADMIN,
+        *B3_MANAGE_ACTIONS, *B4_PLATFORM_ADMIN, *B5_PLATFORM_ADMIN,
     },
     "platform_operator": {
         "platform.tenant.onboard", "platform.tenant.read", "platform.tenant.update",
         "platform.tenant.status", PLATFORM_MEMBER_READ, "tenant.member.read",
         "tenant.role.read", "tenant.invitation.issue", "platform.overview.read",
-        *B3_MANAGE_ACTIONS, *B4_PLATFORM_OPERATOR,
+        *B3_MANAGE_ACTIONS, *B4_PLATFORM_OPERATOR, *B5_PLATFORM_OPERATOR,
     },
     "platform_viewer": {
         "platform.tenant.read", PLATFORM_MEMBER_READ, "tenant.member.read", "tenant.role.read",
-        "platform.overview.read", *B3_READ_ACTIONS, *B4_PLATFORM_READ,
+        "platform.overview.read", *B3_READ_ACTIONS, *B4_PLATFORM_READ, *B5_PLATFORM_READ,
     },
     "platform_auditor": {
         "platform.tenant.read_all", "platform.tenant.read", PLATFORM_MEMBER_READ,
         "tenant.member.read", "tenant.role.read", "platform.overview.read", *B3_READ_ACTIONS,
-        *B4_PLATFORM_READ,
+        *B4_PLATFORM_READ, *B5_PLATFORM_READ,
     },
 }
 TENANT_ADMIN_ACTION_SET = {
     TENANT_MEMBER_READ, "tenant.member.manage", "tenant.role.read", "tenant.role.manage",
     "tenant.invitation.issue", *B3_MANAGE_ACTIONS,
-    *B4_ROLE_ACTIONS, "access.role.manage", "access.effective.check", *B4_GRANT_ACTIONS,
+    *B4_ROLE_ACTIONS, "access.role.manage", "access.effective.check", *B4_GRANT_ACTIONS, *B5_TENANT_ADMIN,
 }
 HISTORICAL_MIGRATION_CHECKSUMS = {
     "001": "45d936d14e193b966fb363ad1cb492f085dcae0c757971b1212a4e7f857689ec",
@@ -208,7 +218,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"}, {row["version"] for row in versions})
         stored_checksums = {
             row["version"]: row["checksum"]
             for row in self.all("SELECT version, checksum FROM schema_migrations")
@@ -237,7 +247,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         with self.database.transaction() as connection, connection.cursor() as cursor:
             _validate_original_tables(cursor, require_all=True, allow_additive=True)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"])
 
     async def test_004_cleanup_is_idempotent(self) -> None:
         client = await self.client()

@@ -158,6 +158,21 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return client, token
 
+    async def tenant_reauth_proof(
+        self, client: AsyncClient, action: str, resource_type: str, resource_id: str,
+    ) -> str:
+        challenge = await client.post("/auth/reauth/challenges", json={
+            "surface": "tenant", "action": action, "resourceType": resource_type,
+            "resourceId": resource_id,
+        })
+        self.assertEqual(challenge.status_code, 201, challenge.text)
+        verified = await client.post(
+            f'/auth/reauth/challenges/{challenge.json()["id"]}/verify',
+            json={"challengeId": challenge.json()["id"], "password": self.password},
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        return verified.json()["proof"]
+
     async def test_double_cookie_tenant_login_sessions_and_rate_limit(self) -> None:
         combined = await self.client()
         platform_login = await combined.post("/auth/platform/login", json={
@@ -185,8 +200,12 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
             "tenantCode": self.tenant_code, "username": username, "password": self.password,
         })).status_code, 200)
         replay_session = (await replay.get("/tenant/auth/sessions")).json()["items"][0]["id"]
+        proof = await self.tenant_reauth_proof(
+            combined, "tenant.session.revoke", "tenant_session", replay_session,
+        )
         revoked = await combined.post(
             f"/tenant/auth/sessions/{replay_session}/revoke", json={"reason": "test revoke"},
+            headers={"X-Reauth-Proof": proof},
         )
         self.assertEqual(revoked.status_code, 204)
         self.assertEqual((await replay.get("/tenant/auth/me")).status_code, 401)
@@ -897,7 +916,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
         self.assertEqual(
             [row["version"] for row in versions],
-            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"],
+            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"],
         )
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
