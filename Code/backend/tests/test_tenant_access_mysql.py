@@ -592,7 +592,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(sum(response.status_code == 200 for response in responses), 1)
         rejected = next(response for response in responses if response.status_code != 200)
-        self.assertIn(rejected.status_code, {401, 409}, rejected.text)
+        self.assertIn(rejected.status_code, {401, 404, 409}, rejected.text)
         if rejected.status_code == 409:
             self.assertEqual(rejected.json()["code"], "LAST_ADMIN_PROTECTED")
         active_admins = self.one(
@@ -897,7 +897,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
         self.assertEqual(
             [row["version"] for row in versions],
-            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"],
+            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"],
         )
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "

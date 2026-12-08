@@ -208,7 +208,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"}, {row["version"] for row in versions})
         stored_checksums = {
             row["version"]: row["checksum"]
             for row in self.all("SELECT version, checksum FROM schema_migrations")
@@ -237,7 +237,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         with self.database.transaction() as connection, connection.cursor() as cursor:
             _validate_original_tables(cursor, require_all=True, allow_additive=True)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"])
 
     async def test_004_cleanup_is_idempotent(self) -> None:
         client = await self.client()
