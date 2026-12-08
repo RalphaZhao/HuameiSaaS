@@ -3,7 +3,7 @@ import json
 import unicodedata
 from typing import Any
 
-from app.models.tenants import TenantOnboardingRequest
+from app.models.tenants import OnboardingRequest
 
 
 PLATFORM_ONBOARD = "platform.tenant.onboard"
@@ -42,7 +42,7 @@ def normalize_username(value: str) -> str:
     return unicodedata.normalize("NFKC", value).strip().lower()
 
 
-def normalized_onboarding_payload(data: TenantOnboardingRequest) -> dict[str, Any]:
+def normalized_onboarding_payload(data: OnboardingRequest) -> dict[str, Any]:
     payload = data.model_dump(mode="json", by_alias=True)
     payload["tenant"]["code"] = normalize_code(payload["tenant"]["code"])
     payload["tenant"]["subjectIdentifier"] = normalize_identifier(payload["tenant"]["subjectIdentifier"])
@@ -53,7 +53,7 @@ def normalized_onboarding_payload(data: TenantOnboardingRequest) -> dict[str, An
     return payload
 
 
-def canonical_request_digest(data: TenantOnboardingRequest) -> bytes:
+def canonical_request_digest(data: OnboardingRequest) -> bytes:
     encoded = json.dumps(
         normalized_onboarding_payload(data),
         ensure_ascii=False,

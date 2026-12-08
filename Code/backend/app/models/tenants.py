@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.auth import Username
 
@@ -18,6 +18,7 @@ Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+DateValue = Annotated[date, BeforeValidator(lambda value: date.fromisoformat(value) if isinstance(value, str) else value)]
 
 
 def _camel(value: str) -> str:
@@ -36,8 +37,8 @@ class ServiceFields(ApiModel):
     subject_identifier: Identifier
     contact_name: ContactName
     contact_phone: Phone
-    valid_from: date
-    valid_until: date
+    valid_from: DateValue
+    valid_until: DateValue
 
     @model_validator(mode="after")
     def validate_service_period(self):
@@ -75,7 +76,7 @@ class AdministratorInput(ApiModel):
     contact: ContactName
 
 
-class TenantOnboardingRequest(ApiModel):
+class OnboardingRequest(ApiModel):
     tenant: TenantOnboardingInput
     organization: OrganizationInput
     store: StoreInput
