@@ -200,11 +200,6 @@ export interface RoleOptionContext {
   tenantId?: string
 }
 
-export interface RoleOptionContext {
-  kind: 'tenant' | 'platform'
-  tenantId?: string
-}
-
 export const roleApi = {
   actions: (surface: 'platform' | 'tenant', signal?: AbortSignal) =>
     apiRequest<{ items: PermissionAction[] }>(`/access/actions?surface=${surface}`, { signal }),
