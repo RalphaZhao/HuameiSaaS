@@ -57,6 +57,8 @@ POST  /platform/tenants/{id}/status
 
 列表和详情使用逐租户授权 SQL 过滤。无租户范围的角色只能看到明确绑定的租户；不存在与越权详情统一返回 404。版本冲突返回 `VERSION_CONFLICT`，唯一性冲突返回 `TENANT_CONFLICT`，非法状态转换返回 `INVALID_TRANSITION`。
 
+详情仅在具备 platform.tenant.member.read 时查询并按需返回成员资料，permissions.canReadMembers 明确反映该权限。重要写操作的版本、幂等、唯一性、非法状态及越权失败会在业务事务回滚后通过独立短事务写入业务审计；成功业务与成功审计仍保持同一事务。
+
 邀请初始记录不保存凭据。部署或实施人员通过受控命令签发一次性高熵令牌；数据库只保存 SHA-256 摘要，命令标准输出显示一次明文令牌。
 
 ```powershell
@@ -72,4 +74,4 @@ $env:HUAMEI_TEST_MYSQL_URL = "mysql://测试用户:测试密码@127.0.0.1:3306/�
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖迁移重跑、首批库兼容校验、两账号两租户隔离、幂等重放与并发、版本冲突、状态矩阵、业务审计和邀请摘要。
+未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖迁移重跑、首批库兼容校验、两账号两租户隔离、成员资料读取隔离、幂等重放与并发、版本冲突、状态矩阵、成功及失败业务审计和邀请摘要。
