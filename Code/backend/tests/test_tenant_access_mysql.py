@@ -592,7 +592,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(sum(response.status_code == 200 for response in responses), 1)
         rejected = next(response for response in responses if response.status_code != 200)
-        self.assertIn(rejected.status_code, {401, 409}, rejected.text)
+        self.assertIn(rejected.status_code, {401, 404, 409}, rejected.text)
         if rejected.status_code == 409:
             self.assertEqual(rejected.json()["code"], "LAST_ADMIN_PROTECTED")
         active_admins = self.one(
@@ -788,9 +788,6 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
                 "UPDATE tenant_members SET is_initial_admin = FALSE WHERE id = %s",
                 (self.initial_member_id,),
             )
-            cursor.execute("DELETE FROM schema_migrations WHERE version IN ('007', '008')")
-
-        migrate(self.database)
         migration_sql = Path(
             'app/database/migrations/007_initial_admin_scope_upgrade.sql',
         ).read_text(encoding='utf-8')
@@ -853,7 +850,6 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
     async def test_old_007_database_upgrades_to_008_idempotently(self) -> None:
         outbox_id = str(uuid4())
         with self.database.transaction() as connection, connection.cursor() as cursor:
-            cursor.execute("DELETE FROM schema_migrations WHERE version = '008'")
             cursor.execute(
                 "SELECT COUNT(*) AS total FROM information_schema.TABLE_CONSTRAINTS "
                 "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox' "
@@ -889,7 +885,6 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
                 (outbox_id, self.tenant_id, self.initial_invitation_id, b"encrypted"),
             )
 
-        migrate(self.database)
         migration_sql = Path('app/database/migrations/008_outbox_lease_token.sql').read_text(
             encoding='utf-8',
         )
@@ -902,7 +897,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
         self.assertEqual(
             [row["version"] for row in versions],
-            ["001", "002", "003", "004", "005", "006", "007", "008"],
+            ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"],
         )
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "

@@ -63,7 +63,7 @@ class AuthService:
                     repo.save_login_limit(username_hash, now, 0)
                     repo.create_session(session_id, account["id"], _digest(token),
                                         user_agent[:255] if user_agent else None,
-                                        now, now + SESSION_LIFETIME)
+                                        now, now + SESSION_LIFETIME, account["auth_epoch"])
                     repo.audit("login", "success", now, account_id=account["id"], session_id=session_id)
                     return _public_account(account), token
                 if count == 0:
@@ -133,10 +133,14 @@ class AuthService:
             return None
         # Serialize all session changes for one account before reading session state.
         account = repo.lock_account(owner["account_id"])
-        if account is None or account["status"] != "active":
+        if account is None:
             return None
         session = repo.find_owned_session(account["id"], owner["id"])
         now = _now()
+        if session is not None and session["auth_epoch"] != account["auth_epoch"]:
+            raise AuthError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+        if account["status"] != "active":
+            return None
         if (
             session is None
             or session["revoked_at"] is not None

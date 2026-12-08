@@ -32,7 +32,8 @@ class TenantAuthRepository:
             "SELECT tenant.id AS tenant_id, tenant.code AS tenant_code, tenant.name AS tenant_name, "
             "tenant.status AS tenant_status, tenant.valid_from, tenant.valid_until, "
             "member.id AS member_id, member.username, member.display_name, member.contact, "
-            "member.password_hash, member.status AS member_status, member.version AS member_version "
+            "member.password_hash, member.status AS member_status, member.version AS member_version, "
+            "member.auth_epoch AS member_auth_epoch "
             "FROM tenants AS tenant JOIN tenant_members AS member ON member.tenant_id = tenant.id "
             "WHERE tenant.normalized_code = %s AND member.username = %s FOR UPDATE",
             (tenant_code, username),
@@ -41,7 +42,7 @@ class TenantAuthRepository:
     def find_session_member(self, tenant_id: str, member_id: str) -> dict | None:
         return self._one(
             "SELECT member.id AS member_id, member.tenant_id AS tenant_id, member.username, "
-            "member.display_name, member.contact, member.status, member.version, "
+            "member.display_name, member.contact, member.status, member.version, member.auth_epoch, "
             "tenant.code AS tenant_code, tenant.name AS tenant_name, "
             "tenant.status AS tenant_status, tenant.valid_from, tenant.valid_until "
             "FROM tenant_members AS member JOIN tenants AS tenant ON tenant.id = member.tenant_id "
@@ -51,13 +52,13 @@ class TenantAuthRepository:
 
     def create_session(
         self, session_id: str, tenant_id: str, member_id: str, token_hash: bytes,
-        user_agent: str | None, now: datetime, expires_at: datetime,
+        user_agent: str | None, now: datetime, expires_at: datetime, auth_epoch: int,
     ) -> None:
         self._write(
             "INSERT INTO tenant_sessions "
-            "(id, tenant_id, member_id, token_hash, user_agent, created_at, last_seen_at, expires_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (session_id, tenant_id, member_id, token_hash, user_agent, now, now, expires_at),
+            "(id, tenant_id, member_id, token_hash, user_agent, created_at, last_seen_at, expires_at, auth_epoch) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (session_id, tenant_id, member_id, token_hash, user_agent, now, now, expires_at, auth_epoch),
         )
 
     def find_session_owner(self, token_hash: bytes) -> dict | None:
@@ -75,7 +76,7 @@ class TenantAuthRepository:
 
     def find_owned_session(self, tenant_id: str, member_id: str, session_id: str) -> dict | None:
         return self._one(
-            "SELECT id, tenant_id, member_id, last_seen_at, expires_at, revoked_at "
+            "SELECT id, tenant_id, member_id, last_seen_at, expires_at, revoked_at, auth_epoch "
             "FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s AND id = %s",
             (tenant_id, member_id, session_id),
         )
@@ -132,7 +133,8 @@ class TenantAuthRepository:
     def visible_scopes(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
             "SELECT DISTINCT grant_row.scope_type, grant_row.scope_organization_id, "
-            "grant_row.scope_store_id, grant_row.scope_department_id "
+            "grant_row.scope_store_id, grant_row.scope_department_id, grant_row.role_id, "
+            "role.name AS role_name, grant_row.role_version, grant_row.status "
             "FROM tenant_member_grants AS grant_row "
             "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
             "LEFT JOIN tenant_organizations AS organization "
@@ -160,6 +162,7 @@ class TenantAuthRepository:
             "SELECT invitation.id, invitation.tenant_id, invitation.member_id, invitation.status, "
             "invitation.expires_at, invitation.used_at, invitation.revoked_at, "
             "member.username, member.display_name, member.status AS member_status, "
+            "member.auth_epoch AS member_auth_epoch, "
             "tenant.code AS tenant_code, tenant.name AS tenant_name, tenant.status AS tenant_status "
             "FROM tenant_invitations AS invitation "
             "JOIN tenant_members AS member "

@@ -85,7 +85,9 @@ def _migrate_locked(cursor: DictCursor, versions: dict[str, Path]) -> None:
         )
 
 
-def _validate_original_tables(cursor: DictCursor, *, require_all: bool = False) -> None:
+def _validate_original_tables(
+    cursor: DictCursor, *, require_all: bool = False, allow_additive: bool = False,
+) -> None:
     for table, (expected_columns, expected_indexes) in _TABLES.items():
         cursor.execute(
             "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLLATION_NAME, EXTRA, COLUMN_DEFAULT "
@@ -100,7 +102,12 @@ def _validate_original_tables(cursor: DictCursor, *, require_all: bool = False) 
             f'{row["COLUMN_NAME"]}:{row["COLUMN_TYPE"]}' + ("?" if row["IS_NULLABLE"] == "YES" else "")
             for row in rows
         )
-        if columns != expected_columns:
+        if allow_additive:
+            actual_names = {column.split(":", 1)[0] for column in columns}
+            expected_names = {column.split(":", 1)[0] for column in expected_columns}
+            if not expected_names <= actual_names:
+                raise ValueError(f"既有表 {table} 缺少迁移 001 的原始列")
+        elif columns != expected_columns:
             raise ValueError(f"既有表 {table} 的列定义与迁移 001 不一致")
         collations = {row["COLUMN_NAME"]: row["COLLATION_NAME"] for row in rows}
         case_sensitive = {

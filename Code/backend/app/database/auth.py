@@ -28,7 +28,7 @@ class AuthRepository:
 
     def find_login_account(self, username: str) -> dict | None:
         return self._one(
-            "SELECT id, username, display_name, password_hash, status FROM platform_accounts "
+            "SELECT id, username, display_name, password_hash, status, auth_epoch FROM platform_accounts "
             "WHERE username = %s FOR UPDATE",
             (username,),
         )
@@ -48,12 +48,13 @@ class AuthRepository:
         )
 
     def create_session(self, session_id: str, account_id: str, token_hash: bytes,
-                       agent: str | None, now: datetime, expires_at: datetime) -> None:
+                       agent: str | None, now: datetime, expires_at: datetime,
+                       auth_epoch: int) -> None:
         self._write(
             "INSERT INTO platform_sessions "
-            "(id, account_id, token_hash, user_agent, created_at, last_seen_at, expires_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (session_id, account_id, token_hash, agent, now, now, expires_at),
+            "(id, account_id, token_hash, user_agent, created_at, last_seen_at, expires_at, auth_epoch) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (session_id, account_id, token_hash, agent, now, now, expires_at, auth_epoch),
         )
 
     def session_owner(self, token_hash: bytes) -> dict | None:
@@ -64,14 +65,14 @@ class AuthRepository:
 
     def lock_account(self, account_id: str) -> dict | None:
         return self._one(
-            "SELECT id, username, display_name, status FROM platform_accounts "
+            "SELECT id, username, display_name, status, auth_epoch FROM platform_accounts "
             "WHERE id = %s FOR UPDATE",
             (account_id,),
         )
 
     def find_owned_session(self, account_id: str, session_id: str) -> dict | None:
         return self._one(
-            "SELECT id, last_seen_at, expires_at, revoked_at FROM platform_sessions "
+            "SELECT id, last_seen_at, expires_at, revoked_at, auth_epoch FROM platform_sessions "
             "WHERE account_id = %s AND id = %s",
             (account_id, session_id),
         )

@@ -28,6 +28,12 @@ TENANT_MEMBER_STATUS = "tenant.member.status"
 TENANT_MEMBER_SCOPE = "tenant.member.scope"
 TENANT_MEMBER_INVITATION = "tenant.member.invitation"
 TENANT_MEMBER_READ = "tenant.member.read"
+ACCESS_ACTION_READ = "access.action.read"
+ACCESS_ROLE_READ = "access.role.read"
+ACCESS_ROLE_MANAGE = "access.role.manage"
+ACCESS_EFFECTIVE_CHECK = "access.effective.check"
+TENANT_MEMBER_GRANT_READ = "tenant.member.grant.read"
+TENANT_MEMBER_GRANT_MANAGE = "tenant.member.grant.manage"
 TENANT_ADMIN_ACTIONS = (
     TENANT_MEMBER_READ,
     "tenant.member.manage",
@@ -48,6 +54,12 @@ TENANT_ADMIN_ACTIONS = (
     TENANT_MEMBER_STATUS,
     TENANT_MEMBER_SCOPE,
     TENANT_MEMBER_INVITATION,
+    ACCESS_ACTION_READ,
+    ACCESS_ROLE_READ,
+    ACCESS_ROLE_MANAGE,
+    ACCESS_EFFECTIVE_CHECK,
+    TENANT_MEMBER_GRANT_READ,
+    TENANT_MEMBER_GRANT_MANAGE,
 )
 
 TENANT_TRANSITIONS: dict[str, frozenset[str]] = {

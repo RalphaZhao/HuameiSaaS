@@ -87,6 +87,7 @@ class TenantAuthService:
                     repository.create_session(
                         session_id, member["tenant_id"], member["member_id"], _digest(token),
                         user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                        member["member_auth_epoch"],
                     )
                     actions = repository.resolve_actions(member["tenant_id"], member["member_id"], now)
                     scopes = visible_scope_models(
@@ -203,6 +204,7 @@ class TenantAuthService:
                 repository.create_session(
                     session_id, row["tenant_id"], row["member_id"], _digest(token),
                     user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                    row["member_auth_epoch"],
                 )
                 actions = repository.resolve_actions(row["tenant_id"], row["member_id"], now)
                 scopes = visible_scope_models(
@@ -237,15 +239,19 @@ class TenantAuthService:
         if owner is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         member = repository.find_session_member(owner["tenant_id"], owner["member_id"])
-        if member is None or member["status"] != "active":
+        if member is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         now = now_utc()
+        session = repository.find_owned_session(owner["tenant_id"], owner["member_id"], owner["id"])
+        if session is not None and session["auth_epoch"] != member["auth_epoch"]:
+            raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+        if member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         if (
             member["tenant_status"] not in _VALID_TENANT_STATUSES
             or not member["valid_from"] <= now.date() <= member["valid_until"]
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-        session = repository.find_owned_session(owner["tenant_id"], owner["member_id"], owner["id"])
         if (
             session is None or session["revoked_at"] is not None or session["expires_at"] <= now
             or session["last_seen_at"] <= now - IDLE_TIMEOUT

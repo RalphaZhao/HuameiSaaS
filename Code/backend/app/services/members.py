@@ -471,18 +471,24 @@ class MemberService:
         if not actor.member_id:
             return
         member = repository.find_session_member(actor.tenant_id, actor.member_id)
-        if member is None or member["status"] != "active":
+        if member is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         if actor.session_id:
             session = repository.find_owned_session(
                 actor.tenant_id, actor.member_id, actor.session_id,
             )
+            if session is not None and session["auth_epoch"] != member["auth_epoch"]:
+                raise AccessError(401, "AUTH_EPOCH_STALE", "登录状态已失效，请重新登录")
+            if member["status"] != "active":
+                raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
             if (
                 session is None or session["revoked_at"] is not None
                 or session["expires_at"] <= now
             ):
                 raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
             repository.touch_session(actor.session_id, now)
+        elif member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
 
     def _actor(
         self, connection, token: str | None, tenant_id: str, platform: bool, *, touch: bool = True,
@@ -523,7 +529,9 @@ class MemberService:
             return True
         for scope in scopes:
             if scope.scope_type == "tenant":
-                return True
+                if scope_allows_tenant_global(actor):
+                    return True
+                continue
             organization_id, store_id, department_id = (
                 str(scope.organization_id),
                 str(scope.store_id) if scope.store_id else None,
@@ -541,6 +549,8 @@ class MemberService:
     def _scope_models(rows: list[dict]) -> list[VisibleScope]:
         return [
             VisibleScope(
+                role_id=row.get("role_id"), role_name=row.get("role_name"),
+                role_version=row.get("role_version"), status=row.get("status"),
                 scope_type=row.get("scope_type", "organization"),
                 organization_id=row["scope_organization_id"], store_id=row["scope_store_id"],
                 department_id=row["scope_department_id"],
