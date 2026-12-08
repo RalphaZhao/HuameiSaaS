@@ -316,6 +316,7 @@ class GrantBundle(ApiModel):
 
 
 class EffectivePermissionCheckInput(RequestModel):
+    tenant_id: UuidValue | None = None
     target_type: Literal["tenant", "organization", "store", "department"] | None = None
     target_id: UuidValue | None = None
     member_id: UuidValue | None = None
