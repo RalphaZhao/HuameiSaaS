@@ -28,6 +28,20 @@ class PermissionRepository:
         )
         return row is not None
 
+    def global_actions(self, account_id: str, now: datetime) -> set[str]:
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT DISTINCT permission.code "
+                "FROM platform_account_role_bindings AS binding "
+                "JOIN platform_roles AS role ON role.id = binding.role_id "
+                "JOIN platform_role_actions AS role_action ON role_action.role_id = role.id "
+                "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
+                "WHERE binding.account_id = %(account_id)s AND binding.tenant_id IS NULL "
+                "AND " + _BINDING_ACTIVE,
+                {"account_id": account_id, "now": now},
+            )
+            return {row["code"] for row in cursor.fetchall()}
+
     def tenant_actions(self, account_id: str, tenant_id: str, now: datetime) -> set[str]:
         with self._connection.cursor() as cursor:
             cursor.execute(
