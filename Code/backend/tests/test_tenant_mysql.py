@@ -1,0 +1,331 @@
+import asyncio
+import hashlib
+import json
+import os
+import secrets
+from contextlib import AsyncExitStack
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
+
+from app.cli import (
+    assign_platform_role,
+    create_platform_account,
+    issue_tenant_invitation,
+    migrate,
+)
+from app.database import Database
+from app.main import create_app
+from app.models.tenants import OnboardingRequest
+from app.services.tenancy_rules import canonical_request_digest
+
+
+TEST_URL = os.getenv("HUAMEI_TEST_MYSQL_URL")
+ORIGIN = "http://127.0.0.1:5173"
+EXPECTED_TABLES = {
+    "permission_actions", "platform_roles", "platform_role_actions", "tenants",
+    "platform_account_role_bindings", "tenant_organizations", "tenant_stores",
+    "tenant_departments", "tenant_members", "tenant_roles", "tenant_role_actions",
+    "tenant_member_grants", "tenant_invitations", "platform_idempotency_records",
+    "audit_events", "schema_migrations",
+}
+
+
+@skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
+class TenantMySQLTests(IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.database = Database(TEST_URL)
+        migrate(cls.database)
+
+    async def asyncSetUp(self) -> None:
+        with patch.dict(os.environ, {
+            "HUAMEI_MYSQL_URL": TEST_URL,
+            "HUAMEI_AUTH_COOKIE_SECURE": "0",
+            "HUAMEI_AUTH_ORIGINS": ORIGIN,
+        }):
+            self.app = create_app()
+        self.stack = AsyncExitStack()
+        self.addAsyncCleanup(self.stack.aclose)
+        self.password = secrets.token_urlsafe(24)
+        self.username = self.create_account()
+        assign_platform_role(self.database, self.username, "platform_operator")
+
+    def create_account(self, *, role: str | None = None) -> str:
+        username = "tenant-" + secrets.token_hex(8)
+        create_platform_account(self.database, username, "租户集成测试账号", self.password)
+        if role:
+            assign_platform_role(self.database, username, role)
+        return username
+
+    async def client(self, username: str | None = None) -> AsyncClient:
+        client = await self.stack.enter_async_context(AsyncClient(
+            transport=ASGITransport(app=self.app),
+            base_url="http://127.0.0.1:8000",
+            headers={"Origin": ORIGIN, "User-Agent": "Tenant integration client"},
+        ))
+        response = await client.post("/auth/platform/login", json={
+            "username": username or self.username, "password": self.password,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return client
+
+    def payload(self, label: str | None = None) -> dict:
+        suffix = label or secrets.token_hex(6)
+        return {
+            "tenant": {
+                "code": f"TENANT-{suffix}", "name": f"测试租户 {suffix}",
+                "legalName": f"测试主体 {suffix}", "subjectIdentifier": f"SUBJECT-{suffix}",
+                "contactName": "张三", "contactPhone": "13800000000",
+                "validFrom": "2026-12-01", "validUntil": "2028-12-01",
+            },
+            "organization": {"code": f"ORG-{suffix}", "name": "初始机构"},
+            "store": {
+                "code": f"STORE-{suffix}", "name": "初始门店",
+                "address": "上海市测试路 1 号", "confirmedBy": "李四",
+            },
+            "department": {"code": f"DEPT-{suffix}", "name": "初始部门", "scope": "store"},
+            "administrator": {
+                "username": f"admin-{suffix}", "displayName": "首位管理员", "contact": "13900000000",
+            },
+        }
+
+    async def onboard(self, client: AsyncClient, payload: dict, key: str | None = None):
+        return await client.post(
+            "/platform/tenants", json=payload,
+            headers={"Idempotency-Key": key or str(uuid4())},
+        )
+
+    def one(self, sql: str, parameters: tuple = ()) -> dict:
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, parameters)
+            return cursor.fetchone()
+
+    def all(self, sql: str, parameters: tuple = ()) -> list[dict]:
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, parameters)
+            return list(cursor.fetchall())
+
+    async def test_migration_is_idempotent_and_seeds_required_objects(self) -> None:
+        migrate(self.database)
+        placeholders = ", ".join(["%s"] * len(EXPECTED_TABLES))
+        rows = self.all(
+            "SELECT TABLE_NAME FROM information_schema.TABLES "
+            f"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ({placeholders})",
+            tuple(EXPECTED_TABLES),
+        )
+        self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
+        versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
+        self.assertLessEqual({"001", "002"}, {row["version"] for row in versions})
+        self.assertIsNotNone(self.one(
+            "SELECT id FROM platform_roles WHERE code = 'platform_operator' AND status = 'active'",
+        ))
+        action_count = self.one(
+            "SELECT COUNT(*) AS total FROM permission_actions "
+            "WHERE code IN ('platform.tenant.onboard', 'platform.tenant.update', 'tenant.member.read')",
+        )
+        self.assertEqual(action_count["total"], 3)
+
+    async def test_onboarding_idempotency_conflict_and_audit(self) -> None:
+        client = await self.client()
+        self.assertTrue((await client.get("/platform/capabilities")).json()["canOnboardTenants"])
+        payload = self.payload()
+        key = str(uuid4())
+        request_id = str(uuid4())
+        response = await client.post(
+            "/platform/tenants", json=payload,
+            headers={"Idempotency-Key": key, "X-Request-ID": request_id},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.headers["X-Request-ID"], request_id)
+        result = response.json()
+        tenant_id = result["tenantId"]
+
+        tenant = self.one("SELECT status, version FROM tenants WHERE id = %s", (tenant_id,))
+        self.assertEqual((tenant["status"], tenant["version"]), ("pending", 1))
+        counts = self.one(
+            "SELECT "
+            "(SELECT COUNT(*) FROM tenant_organizations WHERE tenant_id = %s) AS organizations, "
+            "(SELECT COUNT(*) FROM tenant_stores WHERE tenant_id = %s) AS stores, "
+            "(SELECT COUNT(*) FROM tenant_departments WHERE tenant_id = %s) AS departments",
+            (tenant_id, tenant_id, tenant_id),
+        )
+        self.assertEqual(counts, {"organizations": 1, "stores": 1, "departments": 1})
+        member = self.one(
+            "SELECT status FROM tenant_members WHERE id = %s", (result["memberId"],),
+        )
+        self.assertEqual(member["status"], "invited")
+        role = self.one(
+            "SELECT id FROM tenant_roles WHERE tenant_id = %s AND code = 'tenant_admin'", (tenant_id,),
+        )
+        self.assertIsNotNone(role)
+        role_actions = self.one(
+            "SELECT COUNT(*) AS total FROM tenant_role_actions WHERE tenant_id = %s AND role_id = %s",
+            (tenant_id, role["id"]),
+        )
+        self.assertGreaterEqual(role_actions["total"], 5)
+        grant = self.one(
+            "SELECT status FROM tenant_member_grants WHERE tenant_id = %s AND member_id = %s",
+            (tenant_id, result["memberId"]),
+        )
+        self.assertEqual(grant["status"], "active")
+        binding = self.one(
+            "SELECT id FROM platform_account_role_bindings WHERE tenant_id = %s AND account_id = "
+            "(SELECT id FROM platform_accounts WHERE username = %s)",
+            (tenant_id, self.username),
+        )
+        self.assertIsNotNone(binding)
+        invitation = self.one(
+            "SELECT status, token_hash FROM tenant_invitations WHERE id = %s",
+            (result["invitationId"],),
+        )
+        self.assertEqual(invitation["status"], "pending_delivery")
+        self.assertIsNone(invitation["token_hash"])
+        audit = self.one(
+            "SELECT request_id, outcome FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'tenant.onboard'",
+            (tenant_id,),
+        )
+        self.assertEqual((audit["request_id"], audit["outcome"]), (request_id, "success"))
+        expected_digest = canonical_request_digest(OnboardingRequest.model_validate(payload))
+        record = self.one(
+            "SELECT status, request_digest FROM platform_idempotency_records "
+            "WHERE idempotency_key = %s",
+            (key,),
+        )
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["request_digest"], expected_digest)
+
+        replay = await self.onboard(client, payload, key)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), result)
+        conflict_payload = self.payload()
+        conflict_payload["tenant"]["name"] = "不同请求"
+        conflict = await self.onboard(client, conflict_payload, key)
+        self.assertEqual((conflict.status_code, conflict.json()["code"]), (409, "IDEMPOTENCY_CONFLICT"))
+        same_code = self.payload()
+        same_code["tenant"]["code"] = payload["tenant"]["code"]
+        duplicate = await self.onboard(client, same_code)
+        self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "TENANT_CONFLICT"))
+
+        detail = await client.get(f"/platform/tenants/{tenant_id}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["members"][0]["invitation"]["status"], "pending_delivery")
+        self.assertTrue(body["members"][0]["invitation"]["expiresAt"].endswith("Z"))
+        self.assertTrue(body["permissions"]["canUpdate"])
+        self.assertTrue(body["permissions"]["canChangeStatus"])
+
+    async def test_concurrent_idempotency_returns_one_create_and_one_replay(self) -> None:
+        first = await self.client()
+        second = await self.client()
+        payload = self.payload()
+        key = str(uuid4())
+        responses = await asyncio.gather(
+            self.onboard(first, payload, key), self.onboard(second, payload, key),
+        )
+        self.assertCountEqual([response.status_code for response in responses], [201, 200])
+        self.assertEqual(responses[0].json(), responses[1].json())
+
+    async def test_two_accounts_cannot_read_or_modify_each_other(self) -> None:
+        other_name = self.create_account(role="platform_operator")
+        first = await self.client()
+        second = await self.client(other_name)
+        first_tenant = (await self.onboard(first, self.payload())).json()["tenantId"]
+        second_tenant = (await self.onboard(second, self.payload())).json()["tenantId"]
+
+        first_rows = (await first.get("/platform/tenants?pageSize=100")).json()["items"]
+        second_rows = (await second.get("/platform/tenants?pageSize=100")).json()["items"]
+        self.assertIn(first_tenant, {row["id"] for row in first_rows})
+        self.assertNotIn(second_tenant, {row["id"] for row in first_rows})
+        self.assertIn(second_tenant, {row["id"] for row in second_rows})
+        self.assertNotIn(first_tenant, {row["id"] for row in second_rows})
+        self.assertEqual((await first.get(f"/platform/tenants/{second_tenant}")).status_code, 404)
+        update = await first.patch(f"/platform/tenants/{second_tenant}", json={
+            "version": 1, "legalName": "越权修改", "subjectIdentifier": "NO",
+            "contactName": "无", "contactPhone": "1", "validFrom": "2026-12-01",
+            "validUntil": "2027-12-01",
+        })
+        self.assertEqual((update.status_code, update.json()["code"]), (404, "TENANT_NOT_FOUND"))
+
+        roleless = self.create_account()
+        roleless_client = await self.client(roleless)
+        self.assertFalse((await roleless_client.get("/platform/capabilities")).json()["canOnboardTenants"])
+        self.assertEqual((await roleless_client.get("/platform/tenants")).json()["items"], [])
+
+    async def test_version_status_matrix_and_business_audit(self) -> None:
+        client = await self.client()
+        payload = self.payload()
+        tenant_id = (await self.onboard(client, payload)).json()["tenantId"]
+        fields = {
+            "legalName": "更新后的主体", "subjectIdentifier": payload["tenant"]["subjectIdentifier"],
+            "contactName": "王五", "contactPhone": "13600000000",
+            "validFrom": payload["tenant"]["validFrom"], "validUntil": payload["tenant"]["validUntil"],
+        }
+        stale = await client.patch(f"/platform/tenants/{tenant_id}", json={**fields, "version": 99})
+        self.assertEqual((stale.status_code, stale.json()["code"]), (409, "VERSION_CONFLICT"))
+        updated = await client.patch(f"/platform/tenants/{tenant_id}", json={**fields, "version": 1})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["tenant"]["version"], 2)
+        self.assertEqual(updated.json()["tenant"]["contactName"], "王五")
+
+        stale_status = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 1, "status": "active", "reason": "旧版本",
+        })
+        self.assertEqual((stale_status.status_code, stale_status.json()["code"]), (409, "VERSION_CONFLICT"))
+        invalid = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 2, "status": "exited", "reason": "非法直达",
+        })
+        active = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 2, "status": "active", "reason": "开始试用",
+        })
+        self.assertEqual((invalid.status_code, invalid.json()["code"]), (409, "INVALID_TRANSITION"))
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(active.json()["tenant"]["version"], 3)
+        disabled = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 3, "status": "disabled", "reason": "暂停服务",
+        })
+        exited = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 4, "status": "exited", "reason": "完成退出",
+        })
+        terminal = await client.post(f"/platform/tenants/{tenant_id}/status", json={
+            "version": 5, "status": "active", "reason": "终态恢复",
+        })
+        self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(exited.status_code, 200)
+        self.assertEqual((terminal.status_code, terminal.json()["code"]), (409, "INVALID_TRANSITION"))
+        audit = self.all(
+            "SELECT action, reason, before_data, after_data FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'tenant.status.change' ORDER BY id",
+            (tenant_id,),
+        )
+        self.assertEqual(len(audit), 3)
+        self.assertEqual(audit[-1]["reason"], "完成退出")
+        self.assertEqual(json.loads(audit[0]["before_data"])["status"], "active")
+        self.assertEqual(json.loads(audit[0]["after_data"])["status"], "disabled")
+
+    async def test_invitation_cli_returns_token_but_database_stores_digest(self) -> None:
+        client = await self.client()
+        result = (await self.onboard(client, self.payload())).json()
+        metadata, token = issue_tenant_invitation(
+            self.database, result["invitationId"], "测试通知人",
+        )
+        self.assertEqual(metadata["invitationId"], result["invitationId"])
+        self.assertGreaterEqual(len(token), 43)
+        invitation = self.one(
+            "SELECT status, token_hash, issued_at, delivery_note FROM tenant_invitations WHERE id = %s",
+            (result["invitationId"],),
+        )
+        self.assertEqual(invitation["status"], "pending")
+        self.assertEqual(invitation["token_hash"], hashlib.sha256(token.encode()).digest())
+        self.assertEqual(len(invitation["token_hash"]), 32)
+        self.assertEqual(invitation["delivery_note"], "测试通知人")
+        self.assertNotIn(token.encode(), repr(invitation).encode())
+        audit = self.one(
+            "SELECT outcome FROM audit_events WHERE action = 'tenant.invitation.issue' "
+            "AND target_id = %s",
+            (result["invitationId"],),
+        )
+        self.assertEqual(audit["outcome"], "success")
