@@ -563,15 +563,16 @@ class TenantOperationsRepository:
         actor_account_id: str | None, idempotency_key: str, operation: str, digest: bytes,
         now: datetime,
     ) -> dict:
-        self._write(
-            "INSERT INTO tenant_idempotency_keys "
-            "(id, tenant_id, actor_type, actor_member_id, actor_account_id, idempotency_key, "
-            "operation, request_digest, status, created_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'processing', %s) "
-            "ON DUPLICATE KEY UPDATE id = id",
-            (record_id, tenant_id, actor_type, actor_member_id, actor_account_id,
-             idempotency_key, operation, digest, now),
-        )
+        with self._connection.cursor() as cursor:
+            inserted = cursor.execute(
+                "INSERT INTO tenant_idempotency_keys "
+                "(id, tenant_id, actor_type, actor_member_id, actor_account_id, idempotency_key, "
+                "operation, request_digest, status, created_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'processing', %s) "
+                "ON DUPLICATE KEY UPDATE id = id",
+                (record_id, tenant_id, actor_type, actor_member_id, actor_account_id,
+                 idempotency_key, operation, digest, now),
+            )
         row = self._one(
             "SELECT id, operation, request_digest, status, response_status, response_body "
             "FROM tenant_idempotency_keys WHERE tenant_id = %s AND actor_type = %s "
@@ -580,6 +581,7 @@ class TenantOperationsRepository:
         )
         if row is None:
             raise RuntimeError("租户幂等记录写入失败")
+        row["created"] = inserted == 1
         return row
 
     def idempotency_record(
