@@ -67,6 +67,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         result, payload = await self.create_tenant("base")
         self.tenant_id = result["tenantId"]
         self.initial_member_id = result["memberId"]
+        self.initial_invitation_id = result["invitationId"]
         self.tenant_code = payload["tenant"]["code"]
         role = self.one(
             "SELECT id FROM tenant_roles WHERE tenant_id = %s AND code = 'tenant_admin'",
@@ -787,7 +788,7 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
                 "UPDATE tenant_members SET is_initial_admin = FALSE WHERE id = %s",
                 (self.initial_member_id,),
             )
-            cursor.execute("DELETE FROM schema_migrations WHERE version = '007'")
+            cursor.execute("DELETE FROM schema_migrations WHERE version IN ('007', '008')")
 
         migrate(self.database)
         migration_sql = Path(
@@ -849,6 +850,76 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         self.assertIsNone(scopes[0]["organizationId"])
         self.assertNotIn("token", response.text.lower())
 
+    async def test_old_007_database_upgrades_to_008_idempotently(self) -> None:
+        outbox_id = str(uuid4())
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM schema_migrations WHERE version = '008'")
+            cursor.execute(
+                "SELECT COUNT(*) AS total FROM information_schema.TABLE_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox' "
+                "AND CONSTRAINT_NAME = 'ck_tenant_invitation_outbox_lease_token'",
+            )
+            if cursor.fetchone()["total"]:
+                cursor.execute(
+                    "ALTER TABLE tenant_invitation_outbox DROP CHECK ck_tenant_invitation_outbox_lease_token",
+                )
+            cursor.execute(
+                "SELECT COUNT(*) AS total FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox' "
+                "AND INDEX_NAME = 'ix_tenant_invitation_outbox_lease'",
+            )
+            if cursor.fetchone()["total"]:
+                cursor.execute(
+                    "ALTER TABLE tenant_invitation_outbox DROP INDEX ix_tenant_invitation_outbox_lease",
+                )
+            cursor.execute(
+                "SELECT COUNT(*) AS total FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox' "
+                "AND COLUMN_NAME = 'lease_token'",
+            )
+            if cursor.fetchone()["total"]:
+                cursor.execute("ALTER TABLE tenant_invitation_outbox DROP COLUMN lease_token")
+            cursor.execute(
+                "INSERT INTO tenant_invitation_outbox "
+                "(id, tenant_id, invitation_id, provider, encrypted_token, status, attempts, "
+                "next_attempt_at, lease_until, created_at, updated_at) "
+                "VALUES (%s, %s, %s, 'controlled', %s, 'processing', 1, "
+                "UTC_TIMESTAMP(6), UTC_TIMESTAMP(6) + INTERVAL 5 MINUTE, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)) "
+                "ON DUPLICATE KEY UPDATE status = 'processing', lease_until = UTC_TIMESTAMP(6) + INTERVAL 5 MINUTE",
+                (outbox_id, self.tenant_id, self.initial_invitation_id, b"encrypted"),
+            )
+
+        migrate(self.database)
+        migration_sql = Path('app/database/migrations/008_outbox_lease_token.sql').read_text(
+            encoding='utf-8',
+        )
+        for _ in range(2):
+            with self.database.transaction() as connection, connection.cursor() as cursor:
+                for statement in migration_sql.split(';'):
+                    if statement.strip():
+                        cursor.execute(statement)
+
+        versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
+        self.assertEqual(
+            [row["version"] for row in versions],
+            ["001", "002", "003", "004", "005", "006", "007", "008"],
+        )
+        columns = {row["COLUMN_NAME"] for row in self.all(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox'",
+        )}
+        self.assertIn("lease_token", columns)
+        indexes = {row["INDEX_NAME"] for row in self.all(
+            "SELECT INDEX_NAME FROM information_schema.STATISTICS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox'",
+        )}
+        self.assertIn("ix_tenant_invitation_outbox_lease", indexes)
+        outbox = self.one(
+            "SELECT status, lease_until, lease_token FROM tenant_invitation_outbox "
+            "WHERE invitation_id = %s", (self.initial_invitation_id,),
+        )
+        self.assertEqual((outbox["status"], outbox["lease_until"], outbox["lease_token"]), ("pending", None, None))
+
     def test_migration_added_b3_schema(self) -> None:
         columns = {row["COLUMN_NAME"] for row in self.all(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
@@ -874,3 +945,4 @@ class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
         )}
         self.assertIn("encrypted_token", outbox_columns)
         self.assertIn("lease_until", outbox_columns)
+        self.assertIn("lease_token", outbox_columns)
