@@ -10,7 +10,15 @@ class Settings(BaseSettings):
     app_name: str = "华美 SaaS 管理后台"
     mysql_url: SecretStr | None = None
     auth_origins: str = "http://127.0.0.1:5173"
+    env: str = "development"
     auth_cookie_secure: bool = True
+    demo_mode: bool = False
+    fixed_credentials_enabled: bool = False
+    sample_restore_enabled: bool = False
+    export_dir: str | None = None
+    recovery_enabled: bool = True
+    recovery_provider: str = "manual"
+    recovery_delivery_dir: str | None = None
     invitation_delivery_provider: str = "controlled"
     invitation_delivery_dir: str | None = None
     invitation_outbox_key: SecretStr | None = None
@@ -32,6 +40,10 @@ class Settings(BaseSettings):
             ):
                 raise ValueError("来源必须是明确的 HTTP 或 HTTPS 源")
         return ",".join(origin.strip() for origin in origins)
+
+    @property
+    def environment(self) -> str:
+        return self.env
 
     @property
     def allowed_auth_origins(self) -> frozenset[str]:
