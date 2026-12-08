@@ -1,0 +1,102 @@
+import os
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
+
+from app.main import create_app
+from app.models.tenants import OnboardingRequest
+from app.services.tenancy_rules import TENANT_TRANSITIONS, can_transition, canonical_request_digest
+
+
+def onboarding_payload() -> dict:
+    return {
+        "tenant": {
+            "code": " acme-01 ",
+            "name": "示例租户",
+            "legalName": "示例服务主体有限公司",
+            "subjectIdentifier": " 91310000-test ",
+            "contactName": "张三",
+            "contactPhone": "13800000000",
+            "validFrom": "2026-12-01",
+            "validUntil": "2027-12-01",
+        },
+        "organization": {"code": " org-01 ", "name": "示例机构"},
+        "store": {
+            "code": " store-01 ", "name": "示例门店", "address": "上海市示例路 1 号",
+            "confirmedBy": "李四",
+        },
+        "department": {"code": " dept-01 ", "name": "示例部门", "scope": "organization"},
+        "administrator": {"username": " Admin.User ", "displayName": "管理员", "contact": "13900000000"},
+    }
+
+
+class TenantContractTests(IsolatedAsyncioTestCase):
+    def test_request_digest_uses_normalized_codes_and_identifiers(self) -> None:
+        first = OnboardingRequest.model_validate(onboarding_payload())
+        second_payload = onboarding_payload()
+        second_payload["tenant"]["code"] = "ACME-01"
+        second_payload["tenant"]["subjectIdentifier"] = "91310000-TEST"
+        second_payload["organization"]["code"] = "ORG-01"
+        second_payload["store"]["code"] = "STORE-01"
+        second_payload["department"]["code"] = "DEPT-01"
+        second_payload["administrator"]["username"] = "admin.user"
+        second = OnboardingRequest.model_validate(second_payload)
+
+        self.assertEqual(canonical_request_digest(first), canonical_request_digest(second))
+        self.assertEqual(len(canonical_request_digest(first)), 32)
+
+    def test_invalid_period_and_extra_fields_are_rejected(self) -> None:
+        payload = onboarding_payload()
+        payload["tenant"]["validUntil"] = "2026-11-30"
+        with self.assertRaises(ValidationError):
+            OnboardingRequest.model_validate(payload)
+        payload = onboarding_payload()
+        payload["unexpected"] = True
+        with self.assertRaises(ValidationError):
+            OnboardingRequest.model_validate(payload)
+
+    def test_status_matrix_is_closed_and_terminal(self) -> None:
+        self.assertTrue(can_transition("pending", "active"))
+        self.assertTrue(can_transition("restricted", "trial"))
+        self.assertTrue(can_transition("disabled", "exited"))
+        self.assertFalse(can_transition("exited", "active"))
+        self.assertFalse(can_transition("pending", "exited"))
+        self.assertEqual(TENANT_TRANSITIONS["exited"], frozenset())
+
+    async def test_route_headers_origin_json_and_request_id_contract(self) -> None:
+        with patch.dict(os.environ, {}):
+            os.environ.pop("HUAMEI_MYSQL_URL", None)
+            app = create_app()
+        request_id = str(uuid4())
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver",
+            headers={"Origin": "http://127.0.0.1:5173"},
+        ) as client:
+            response = await client.get("/platform/capabilities", headers={"X-Request-ID": request_id})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers["X-Request-ID"], request_id)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+            response = await client.post(
+                "/platform/tenants", content=b"{}",
+                headers={"Origin": "https://other.example", "Content-Type": "application/json"},
+            )
+            self.assertEqual((response.status_code, response.json()["code"]), (403, "FORBIDDEN_ORIGIN"))
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+            response = await client.post(
+                "/platform/tenants", content=b"{}",
+                headers={"Content-Type": "text/plain"},
+            )
+            self.assertEqual((response.status_code, response.json()["code"]), (415, "UNSUPPORTED_MEDIA_TYPE"))
+
+            app.state.tenant_service = object()
+            response = await client.post(
+                "/platform/tenants", json=onboarding_payload(),
+                headers={"Idempotency-Key": "not-a-uuid"},
+            )
+            self.assertEqual((response.status_code, response.json()["code"]), (422, "VALIDATION_ERROR"))
+            self.assertIn("X-Request-ID", response.headers)
