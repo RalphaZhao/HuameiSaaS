@@ -196,7 +196,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
         actionCodes: form.actionCodes, version: form.version, previewToken: preview.previewToken,
       }
       const fingerprint = { ...payload, editingId: editing?.id ?? null }
-      const key = idempotency.current.keyFor(fingerprint)
+      const key = idempotency.current.keyFor({ operation: editing ? 'access.role.update' : 'access.role.create', resourceId: editing?.id ?? null }, fingerprint)
       const saved = editing ? await roleApi.update(editing.id, payload, key) : await roleApi.create(payload, key)
       idempotency.current.clear()
       setSelected(saved)
@@ -228,7 +228,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
     try {
       const next: RoleStatus = target.status === 'active' ? 'disabled' : 'active'
       const body = { version: target.version, status: next, reason: submittedReason }
-      const updated = await roleApi.changeStatus(target.id, body.version, body.status, body.reason, idempotency.current.keyFor(body))
+      const updated = await roleApi.changeStatus(target.id, body.version, body.status, body.reason, idempotency.current.keyFor({ operation: 'access.role.status', resourceId: target.id }, body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)

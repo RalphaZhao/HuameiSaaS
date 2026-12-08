@@ -117,7 +117,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
         username: form.username.trim(), displayName: form.displayName.trim(),
         contact: form.contact.trim(), initialPassword: form.initialPassword, roleIds: form.roleIds,
       }
-      const created = await accountApi.create(body, idempotency.current.keyFor(body))
+      const created = await accountApi.create(body, idempotency.current.keyFor({ operation: 'platform.account.create', resourceId: body.username }, body))
       setCreating(false)
       idempotency.current.clear()
       setForm({ username: '', displayName: '', contact: '', initialPassword: '', passwordConfirmation: '', roleIds: [] })
@@ -139,7 +139,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     clearAction()
     try {
       const body = { displayName: profile.displayName.trim(), contact: profile.contact.trim(), version: selected.version }
-      const updated = await accountApi.update(selected.id, body.displayName, body.contact, body.version, idempotency.current.keyFor(body))
+      const updated = await accountApi.update(selected.id, body.displayName, body.contact, body.version, idempotency.current.keyFor({ operation: 'platform.account.update', resourceId: selected.id }, body))
       setSelected(updated)
       setRevision((value) => value + 1)
       setNotice('账号资料已更新。')
@@ -164,7 +164,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     clearAction()
     try {
       const body = { version: selected.version, status: target, reason: submittedReason }
-      const updated = await accountApi.changeStatus(selected.id, body.version, body.status, body.reason, idempotency.current.keyFor(body))
+      const updated = await accountApi.changeStatus(selected.id, body.version, body.status, body.reason, idempotency.current.keyFor({ operation: 'platform.account.status', resourceId: selected.id }, body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -190,7 +190,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     try {
       const bindingsForApi: AccountRoleBindingInput[] = bindings.map(({ status: _status, ...binding }) => binding)
       const body = { version: selected.version, bindings: bindingsForApi, reason: submittedReason }
-      const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason, idempotency.current.keyFor(body))
+      const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason, idempotency.current.keyFor({ operation: 'platform.account.bindings', resourceId: selected.id }, body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -299,10 +299,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
               onChange={(event) => updateBinding(index, { storeId: event.target.value.trim() || null })} /></label>
             <label>部门 ID<input value={binding.departmentId ?? ''} disabled={busy}
               onChange={(event) => updateBinding(index, { departmentId: event.target.value.trim() || null })} /></label>
-            <label>状态<select value={binding.status} disabled={busy}
-              onChange={(event) => updateBinding(index, { status: event.target.value === 'revoked' ? 'revoked' : 'active' })}>
-              <option value="active">有效</option><option value="revoked">已撤销</option>
-            </select></label>
+            <span className="binding-status">绑定状态：{binding.status === 'active' ? '有效' : '已撤销'}</span>
             <button type="button" className="quiet-button" disabled={busy}
               onClick={() => setBindings((current) => current.filter((_, position) => position !== index))}>移除</button>
           </div>)}</div>

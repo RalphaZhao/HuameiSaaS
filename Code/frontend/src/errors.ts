@@ -30,6 +30,7 @@ const messages: Record<string, string> = {
   SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试。',
   RESOURCE_NOT_FOUND: '资源不存在或当前账号无权访问。',
   SESSION_NOT_FOUND: '该会话已不可用，请刷新列表。',
+  IDEMPOTENCY_REQUIRED: '该写操作缺少幂等键，请刷新页面后重试。',
   IDEMPOTENCY_CONFLICT: '本次请求与另一组资料冲突，请核对后重新提交。',
   MEMBER_CONFLICT: '成员账号已存在，请更换账号或核对现有成员。',
   VERSION_CONFLICT: '资料已被其他人更新，请刷新并核对后再提交。',
