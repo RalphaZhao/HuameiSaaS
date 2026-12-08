@@ -28,11 +28,50 @@ curl.exe -i http://127.0.0.1:8000/health
 ```powershell
 .\.venv\Scripts\python.exe -m app.cli migrate
 .\.venv\Scripts\python.exe -m app.cli create-platform-account --username 运维填写ASCII账号 --display-name 平台实施人员
+.\.venv\Scripts\python.exe -m app.cli assign-platform-role --username 运维填写ASCII账号 --role platform_operator
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-创建账号时按提示输入 12 至 128 个字符的密码。自动化可使用 `--password-stdin` 从标准输入安全传入密码。首次迁移需要建表权限，应用运行账号需要读取平台账号以及读写会话、限流和审计表。成功登录时可能按当前 Argon2id 参数更新密码散列，因此运行账号还需更新平台账号表的 `password_hash` 列。
+创建账号时按提示输入 12 至 128 个字符的密码。自动化可使用 `--password-stdin` 从标准输入安全传入密码。`assign-platform-role` 不带 `--tenant-code` 时创建全局平台绑定；带租户编码时仅为该租户授权。实际开通租户后，系统会在同一事务内为创建者追加对应租户的 `platform_operator` 绑定。
 
 认证 Cookie 默认要求 HTTPS。仅在本地 HTTP 测试时设置 `HUAMEI_AUTH_COOKIE_SECURE=0`。写请求的来源由 `HUAMEI_AUTH_ORIGINS` 控制，多个来源使用逗号分隔，默认 `http://127.0.0.1:5173`。
 
-集成测试会在目标库创建表、账号和几条会话及审计记录。请使用专用测试库，将其连接地址通过 `HUAMEI_TEST_MYSQL_URL` 注入后运行 `python -m unittest discover -s tests -v`。未指定测试库时，仅执行独立于 MySQL 的测试。
+## 版本化迁移
+
+`app.cli migrate` 使用 `app/database/migration.py`：按文件名版本顺序执行 `app/database/migrations/*.sql`，在 `schema_migrations` 中记录 SHA-256 摘要，并通过 MySQL 命名锁避免并发迁移。首次接管已有第一批数据库时，会在执行 001 前后校验既有平台账号、会话、限流和审计表结构；已执行迁移的内容变化会使迁移失败。
+
+## 租户入驻与范围授权
+
+第二批接口使用已登录的平台 Cookie，写请求同时要求可信 `Origin` 和 `application/json`。业务响应统一设置 `Cache-Control: no-store`，并回传 `X-Request-ID`。
+
+```text
+GET   /platform/capabilities
+GET   /platform/tenants?q=&status=&page=1&pageSize=20
+POST  /platform/tenants                    Idempotency-Key: UUID
+GET   /platform/tenants/{id}
+PATCH /platform/tenants/{id}
+POST  /platform/tenants/{id}/status
+```
+
+`POST /platform/tenants` 在同一事务内创建租户、初始机构/门店/部门、首位 invited 管理员、`tenant_admin` 角色及动作、管理员范围授权、创建者租户绑定、`pending_delivery` 邀请、业务审计和幂等结果。幂等键按平台账号隔离，请求摘要使用规范化编码、主体标识和账号生成；相同请求重放返回原结果和 HTTP 200，不同摘要返回 409。
+
+列表和详情使用逐租户授权 SQL 过滤。无租户范围的角色只能看到明确绑定的租户；不存在与越权详情统一返回 404。版本冲突返回 `VERSION_CONFLICT`，唯一性冲突返回 `TENANT_CONFLICT`，非法状态转换返回 `INVALID_TRANSITION`。
+
+详情仅在具备 platform.tenant.member.read 时查询并按需返回成员资料，permissions.canReadMembers 明确反映该权限。重要写操作的版本、幂等、唯一性、非法状态及越权失败会在业务事务回滚后通过独立短事务写入业务审计；成功业务与成功审计仍保持同一事务。
+
+邀请初始记录不保存凭据。部署或实施人员通过受控命令签发一次性高熵令牌；数据库只保存 SHA-256 摘要，命令标准输出显示一次明文令牌。
+
+```powershell
+.\.venv\Scripts\python.exe -m app.cli issue-tenant-invitation --invitation-id 邀请UUID --note "交付渠道说明"
+```
+
+## 测试
+
+集成测试会在目标库创建表、账号、租户及审计记录。请使用专用测试库，将其连接地址通过 `HUAMEI_TEST_MYSQL_URL` 注入后运行：
+
+```powershell
+$env:HUAMEI_TEST_MYSQL_URL = "mysql://测试用户:测试密码@127.0.0.1:3306/测试数据库"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖迁移重跑、首批库兼容校验、两账号两租户隔离、成员资料读取隔离、幂等重放与并发、版本冲突、状态矩阵、成功及失败业务审计和邀请摘要。

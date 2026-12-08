@@ -1,8 +1,8 @@
 import argparse
+import json
 import sys
 from datetime import UTC, datetime
 from getpass import getpass
-from pathlib import Path
 from uuid import uuid4
 
 import pymysql
@@ -11,17 +11,10 @@ from pydantic import TypeAdapter, ValidationError
 from app.config import Settings
 from app.database import Database
 from app.database.auth import AuthRepository
+from app.database.migration import migrate
 from app.models.auth import Username
 from app.services.auth import PASSWORDS
-
-
-def migrate(database: Database) -> None:
-    migrations = Path(__file__).parent / "database" / "migrations"
-    with database.connect() as connection, connection.cursor() as cursor:
-        for migration in sorted(migrations.glob("*.sql")):
-            for statement in migration.read_text(encoding="utf-8").split(";"):
-                if statement.strip():
-                    cursor.execute(statement)
+from app.services.tenant_control import TenantControlService
 
 
 def create_platform_account(database: Database, username: str, display_name: str, password: str) -> None:
@@ -46,6 +39,18 @@ def create_platform_account(database: Database, username: str, display_name: str
             raise
 
 
+def assign_platform_role(
+    database: Database, username: str, role_code: str, tenant_code: str | None = None,
+) -> dict:
+    return TenantControlService(database).assign_platform_role(username, role_code, tenant_code)
+
+
+def issue_tenant_invitation(
+    database: Database, invitation_id: str, delivery_note: str | None = None,
+) -> tuple[dict, str]:
+    return TenantControlService(database).issue_invitation(invitation_id, delivery_note)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="华美 SaaS 数据库管理")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -54,6 +59,13 @@ def main() -> int:
     account.add_argument("--username", required=True)
     account.add_argument("--display-name", required=True)
     account.add_argument("--password-stdin", action="store_true")
+    assignment = commands.add_parser("assign-platform-role", help="为平台账号分配全局或租户范围角色")
+    assignment.add_argument("--username", required=True)
+    assignment.add_argument("--role", required=True)
+    assignment.add_argument("--tenant-code")
+    invitation = commands.add_parser("issue-tenant-invitation", help="受控签发租户成员邀请")
+    invitation.add_argument("--invitation-id", required=True)
+    invitation.add_argument("--note")
     args = parser.parse_args()
     try:
         settings = Settings()
@@ -63,7 +75,7 @@ def main() -> int:
         if args.command == "migrate":
             migrate(database)
             print("数据库迁移完成")
-        else:
+        elif args.command == "create-platform-account":
             if args.password_stdin:
                 password = sys.stdin.readline().rstrip("\r\n")
             else:
@@ -72,6 +84,13 @@ def main() -> int:
                     raise ValueError("两次密码输入不同")
             create_platform_account(database, args.username, args.display_name, password)
             print("平台账号已创建")
+        elif args.command == "assign-platform-role":
+            result = assign_platform_role(database, args.username, args.role, args.tenant_code)
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            metadata, token = issue_tenant_invitation(database, args.invitation_id, args.note)
+            print(json.dumps(metadata, ensure_ascii=False))
+            print("一次性激活令牌（仅显示本次）：" + token)
     except ValidationError:
         print("环境配置无效", file=sys.stderr)
         return 1

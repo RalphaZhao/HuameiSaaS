@@ -76,13 +76,13 @@ class AuthService:
 
     def me(self, token: str | None) -> Account:
         with self._database.transaction() as connection:
-            account, _, _ = self._require_session(AuthRepository(connection), token)
+            account, _, _ = self.require_session(AuthRepository(connection), token)
             return _public_account(account)
 
     def sessions(self, token: str | None) -> list[Session]:
         with self._database.transaction() as connection:
             repo = AuthRepository(connection)
-            account, current, now = self._require_session(repo, token)
+            account, current, now = self.require_session(repo, token)
             return [
                 Session(
                     id=row["id"], createdAt=_utc(row["created_at"]), lastSeenAt=_utc(row["last_seen_at"]),
@@ -94,7 +94,7 @@ class AuthService:
     def revoke(self, token: str | None, target_id: str, reason: str) -> bool:
         with self._database.transaction() as connection:
             repo = AuthRepository(connection)
-            account, current, now = self._require_session(repo, token)
+            account, current, now = self.require_session(repo, token)
             account_id = account["id"]
             target = repo.find_owned_session(account_id, target_id)
             if target:
@@ -116,7 +116,7 @@ class AuthService:
                 repo.audit("logout", "success", now, account_id=account["id"], session_id=session_id)
 
     @classmethod
-    def _require_session(cls, repo: AuthRepository, token: str | None) -> tuple[dict, str, datetime]:
+    def require_session(cls, repo: AuthRepository, token: str | None) -> tuple[dict, str, datetime]:
         active = cls._active_session(repo, token)
         if active is None:
             raise AuthError(401, "UNAUTHENTICATED", "请重新登录")
