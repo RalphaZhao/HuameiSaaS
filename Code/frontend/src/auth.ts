@@ -1,6 +1,7 @@
 import { b3ErrorMessage } from './errors'
 
 export type AuthDomain = 'platform' | 'tenant'
+export const backendUnavailableMessage = '无法连接后端服务。请确认后端已在 http://127.0.0.1:8000 启动，然后点击重试。'
 
 type AuthEpochStaleListener = (domain: AuthDomain) => void
 export interface ReauthPrompt {
@@ -177,16 +178,27 @@ export async function apiBlobRequest(path: string, options: RequestInit = {}): P
 
 function apiError(response: Response, data: unknown): ApiError {
   const retryAfter = Number(response.headers.get('Retry-After'))
+  const code = responseField(data, 'code')
+  const responseMessage = responseField(data, 'message')
+  const message = isBackendUnavailable(response.status, code, responseMessage)
+    ? backendUnavailableMessage
+    : responseMessage ?? '请求失败，请稍后重试。'
   return new ApiError(
     response.status,
-    responseField(data, 'code'),
-    responseField(data, 'message') ?? '请求失败，请稍后重试。',
+    code,
+    message,
     {
       requestId: responseField(data, 'requestId') ?? response.headers.get('X-Request-ID') ?? undefined,
       details: responseDetails(data),
       retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
     },
   )
+}
+
+function isBackendUnavailable(status: number, code: string | undefined, message: string | undefined): boolean {
+  if (![500, 502, 503, 504].includes(status) || code) return false
+  const normalized = message?.trim() ?? ''
+  return normalized.length === 0 || normalized.includes('请求失败')
 }
 
 function responseBody<T>(response: Response): Promise<T> | T {
@@ -253,7 +265,7 @@ export const auth = {
 }
 
 export function authError(error: unknown): string {
-  if (!(error instanceof ApiError)) return '无法连接服务，请稍后重试。'
+  if (!(error instanceof ApiError)) return backendUnavailableMessage
   if (error.status === 429) {
     const wait = error.retryAfter ? `，请在 ${error.retryAfter} 秒后重试` : '，请稍后重试'
     return '登录尝试次数过多' + wait + '。'
