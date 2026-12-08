@@ -139,4 +139,34 @@ describe('TenantDetail', () => {
     expect(await screen.findByText('无权限查看租户成员。')).toBeInTheDocument()
     expect(screen.queryByText('暂无租户成员。')).not.toBeInTheDocument()
   })
+
+  it('刷新同版本详情时不覆盖本地草稿', async () => {
+    let resolveRefresh: (response: Response) => void = () => undefined
+    const refresh = new Promise<Response>((resolve) => { resolveRefresh = resolve })
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(200, detail(3, '旧服务主体')))
+      .mockReturnValueOnce(refresh)
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+
+    render(
+      <TenantDetail
+        tenantId="tenant-1"
+        tab="service"
+        onTabChange={vi.fn()}
+        onBack={vi.fn()}
+        onExpired={vi.fn()}
+      />,
+    )
+
+    const legalName = await screen.findByLabelText('服务主体')
+    fireEvent.change(legalName, { target: { value: '本地草稿主体' } })
+    await user.click(screen.getByRole('button', { name: '刷新详情' }))
+    expect(screen.getByRole('button', { name: '刷新详情' })).toBeDisabled()
+
+    resolveRefresh(response(200, detail(3, '服务端同版本主体')))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新详情' })).not.toBeDisabled())
+    expect(screen.getByLabelText('服务主体')).toHaveValue('本地草稿主体')
+  })
 })

@@ -13,7 +13,7 @@ import {
 } from './organizations'
 import { ApiError } from './auth'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
-import type { VisibleScope } from './workspace'
+import { clearScopeNameCache, type VisibleScope } from './workspace'
 
 interface OrganizationPermissions {
   canRead: boolean
@@ -185,6 +185,7 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     try {
       if (editor.mode === 'create') await entityApi.create(scope, kind, input())
       else await entityApi.update(scope, kind, editor.item!.id, input(), editor.item!.version)
+      clearScopeNameCache()
       setEditor(undefined)
       setRevision((value) => value + 1)
     } catch (failure) {
@@ -209,6 +210,7 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     setConflict(false)
     try {
       await entityApi.changeStatus(scope, kind, statusTarget.id, statusTarget.version, targetStatus, submittedReason)
+      clearScopeNameCache()
       setStatusTarget(undefined)
       setReason('')
       setRevision((value) => value + 1)
@@ -355,7 +357,7 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
 
 function entityScopeText(item: EntityRecord, organizations: Map<string, string>, stores: Map<string, string>): string {
   if (!('organizationId' in item)) return '当前租户'
-  const organization = organizations.get(item.organizationId) ?? item.organizationId
+  const organization = organizations.get(item.organizationId) ?? '机构范围（名称不可用）'
   if (!('storeId' in item)) return organization
-  return organization + ' / ' + (item.storeId ? stores.get(item.storeId) ?? item.storeId : '机构共用')
+  return organization + ' / ' + (item.storeId ? stores.get(item.storeId) ?? '门店范围（名称不可用）' : '机构共用')
 }

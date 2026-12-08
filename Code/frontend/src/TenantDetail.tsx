@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
 import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
@@ -186,11 +186,15 @@ function ServicePanel({ tenant, permissions, onUpdated, onRefresh, onExpired }: 
   const [statusNotice, setStatusNotice] = useState('')
   const [statusBusy, setStatusBusy] = useState(false)
   const [statusConflict, setStatusConflict] = useState(false)
+  const syncedVersion = useRef(`${tenant.id}:${tenant.version}`)
 
   useEffect(() => {
+    const versionKey = `${tenant.id}:${tenant.version}`
+    if (syncedVersion.current === versionKey) return
+    syncedVersion.current = versionKey
     setDraft(toDraft(tenant))
     setNextStatus(transitions[tenant.status][0] ?? '')
-  }, [tenant])
+  }, [tenant.id, tenant.status, tenant.version])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

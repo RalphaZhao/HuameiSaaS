@@ -30,6 +30,14 @@ const tenantSessionApi: SessionApi = {
 
 const platformQuickLinks = platformPages.filter((page) => page.name === 'tenants' || page.name === 'sessions')
 
+type SessionDomain = 'platform' | 'tenant'
+
+function sessionDomain(pathname: string): SessionDomain {
+  return pathname === '/tenant' || pathname.startsWith('/tenant/') || pathname === '/login/tenant'
+    ? 'tenant'
+    : 'platform'
+}
+
 function loginEntry(pathname: string): LoginEntry | undefined {
   if (pathname === '/login' || pathname === '/login/platform') return 'platform'
   if (pathname === '/login/tenant') return 'tenant'
@@ -53,32 +61,37 @@ export function App() {
   const [checking, setChecking] = useState(true)
   const [attempt, setAttempt] = useState(0)
   const [checkError, setCheckError] = useState('')
+  const [checkedDomain, setCheckedDomain] = useState<SessionDomain>()
   const [notice, setNotice] = useState('')
+  const domain = sessionDomain(pathname)
+  const activationRoute = pathname === '/activate'
 
   useEffect(() => {
+    if (activationRoute) {
+      setChecking(false)
+      return
+    }
     const controller = new AbortController()
     setChecking(true)
+    setSession(undefined)
     setCheckError('')
-    auth.me(controller.signal).then(({ account }) => {
-      setSession({ kind: 'platform', account })
-    }).catch((platformFailure: unknown) => {
+    const request = domain === 'tenant'
+      ? tenantAuth.me(controller.signal)
+      : auth.me(controller.signal)
+    request.then(({ account }) => {
+      setSession({ kind: domain, account })
+    }).catch((failure: unknown) => {
       if (controller.signal.aborted) return
-      if (!(platformFailure instanceof ApiError && platformFailure.status === 401)) {
-        setCheckError(authError(platformFailure))
-        return
-      }
-      tenantAuth.me(controller.signal).then(({ account }) => {
-        setSession({ kind: 'tenant', account })
-      }).catch((tenantFailure: unknown) => {
-        if (controller.signal.aborted) return
-        if (tenantFailure instanceof ApiError && tenantFailure.status === 401) setSession(undefined)
-        else setCheckError(accessError(tenantFailure))
-      })
+      if (failure instanceof ApiError && failure.status === 401) setSession(undefined)
+      else setCheckError(domain === 'tenant' ? accessError(failure) : authError(failure))
     }).finally(() => {
-      if (!controller.signal.aborted) setChecking(false)
+      if (!controller.signal.aborted) {
+        setChecking(false)
+        setCheckedDomain(domain)
+      }
     })
     return () => controller.abort()
-  }, [attempt])
+  }, [activationRoute, attempt, domain])
 
   const onExpired = useCallback((kind: 'platform' | 'tenant' = 'platform') => {
     setSession(undefined)
@@ -98,9 +111,9 @@ export function App() {
     navigate(kind === 'tenant' ? '/login/tenant' : '/login/platform', { replace: true })
   }
 
-  if (pathname === '/activate') return <ActivationPage />
+  if (activationRoute) return <ActivationPage />
 
-  if (checking || checkError) {
+  if (checking || checkedDomain !== domain || checkError) {
     return (
       <main className="auth-screen">
         <section className="panel auth-panel">
@@ -114,7 +127,8 @@ export function App() {
   }
 
   const entry = loginEntry(pathname)
-  if (!session) {
+  const activeSession = session?.kind === domain ? session : undefined
+  if (!activeSession) {
     if (entry) {
       return <LoginPage entry={entry} notice={notice} onLogin={(account) => loggedIn(entry, account)} />
     }
@@ -122,19 +136,19 @@ export function App() {
     return <Navigate to={`/login/${targetEntry}`} replace state={{ from: pathname, search }} />
   }
 
-  if (entry) return <Navigate to={session.kind === 'platform' ? platformHome.path : tenantHomePage.path} replace />
+  if (entry) return <Navigate to={activeSession.kind === 'platform' ? platformHome.path : tenantHomePage.path} replace />
 
-  if (session.kind === 'platform') {
+  if (activeSession.kind === 'platform') {
     if (pathname === '/overview') return <Navigate to={platformHome.path} replace />
     return (
-      <PlatformWorkspace account={session.account} onExpired={() => onExpired('platform')}
+      <PlatformWorkspace account={activeSession.account} onExpired={() => onExpired('platform')}
         onLoggedOut={() => loggedOut('platform')} />
     )
   }
 
   if (!pathname.startsWith('/tenant/')) return <Navigate to={tenantHomePage.path} replace />
   return (
-    <TenantWorkspace account={session.account} onExpired={() => onExpired('tenant')}
+    <TenantWorkspace account={activeSession.account} onExpired={() => onExpired('tenant')}
       onLoggedOut={() => loggedOut('tenant')} />
   )
 }

@@ -152,19 +152,26 @@ export const tenantApi = {
 
 export function tenantError(error: unknown): string {
   if (!(error instanceof ApiError)) return authError(error)
-  switch (error.status) {
-    case 401: return '会话已结束，请重新登录。'
-    case 403: return '当前账号无权执行此操作。'
-    case 404: return '租户不存在或当前账号无权查看。'
-    case 503: return '租户服务暂时不可用，请稍后重试。'
-    case 422: return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
-  }
   switch (error.code) {
     case 'TENANT_CONFLICT': return '租户编码或主体标识已存在。'
     case 'VERSION_CONFLICT': return '资料已被其他人更新，请刷新并核对后再提交。'
     case 'INVALID_TRANSITION': return '当前租户状态无法执行此变更。'
-    case 'IDEMPOTENCY_CONFLICT': return '本次开通请求与另一组资料冲突，请核对后重新提交。'
+    case 'IDEMPOTENCY_CONFLICT': return '本次请求与另一组资料冲突，请核对后重新提交。'
+    case 'MEMBER_CONFLICT': return '成员账号已存在，请更换账号或核对现有成员。'
+    case 'LAST_ADMIN_PROTECTED': return '不能停用、移除或收窄最后一位有效租户管理员。'
+    case 'SCOPE_EXPANSION_DENIED': return '不能授予超出当前账号授权范围的机构、门店或部门。'
+    case 'INVALID_MEMBER_STATUS': return '当前成员状态不允许执行该操作。'
+    case 'PASSWORD_POLICY': return '密码需为 12 至 128 个字符，并符合安全要求。'
+    case 'ORGANIZATION_CONFLICT': return '机构编码已存在，请更换编码。'
+    case 'STORE_CONFLICT': return '门店编码已存在，请更换编码。'
     case 'VALIDATION_ERROR': return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
+  }
+  switch (error.status) {
+    case 401: return '会话已结束，请重新登录。'
+    case 403: return '当前账号无权执行此操作。'
+    case 404: return '租户不存在或当前账号无权查看。'
+    case 422: return '提交内容不符合要求，请检查必填项、日期和格式后重试。'
+    case 503: return '租户服务暂时不可用，请稍后重试。'
   }
   return error.status === 409 ? '数据发生冲突，请刷新后重试。' : authError(error)
 }

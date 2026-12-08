@@ -89,7 +89,7 @@ export function accessError(error: unknown): string {
     case 'INVITATION_REPLAYED':
       return '该邀请已使用，不能重复激活。'
     case 'INVITATION_INVALID': return '邀请链接无效，请核对链接后重试。'
-    case 'PASSWORD_POLICY': return '密码不符合安全要求，请按页面规则重新设置。'
+    case 'PASSWORD_POLICY': return '密码需为 12 至 128 个字符，并符合安全要求。'
   }
   if (error.status === 401) return '租户编码、账号或密码错误，请确认账号属于租户入口。'
   if (error.status === 403) return '当前请求无权执行，请联系管理员核对登录入口和权限。'

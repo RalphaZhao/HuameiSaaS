@@ -1,4 +1,5 @@
 import { apiRequest, type Account } from './auth'
+import { entityApi, type EntityRecord } from './organizations'
 import type { MenuGroup, Page } from './pages'
 import type { TenantStatus } from './tenants'
 
@@ -90,13 +91,13 @@ export function hasAction(permissions: WorkspacePermissions, action: string): bo
 export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
   const permissions = workspace.permissions
   const organizationPages: Page[] = []
-  if (permissions.canReadOrganizations || permissions.canManageOrganizations) {
+  if (permissions.canReadOrganizations) {
     organizationPages.push({ path: '/tenant/organizations', title: '机构', name: 'tenant-organizations' })
   }
-  if (permissions.canReadStores || permissions.canManageStores) {
+  if (permissions.canReadStores) {
     organizationPages.push({ path: '/tenant/stores', title: '门店', name: 'tenant-stores' })
   }
-  if (permissions.canReadDepartments || permissions.canManageDepartments) {
+  if (permissions.canReadDepartments) {
     organizationPages.push({ path: '/tenant/departments', title: '部门', name: 'tenant-departments' })
   }
 
@@ -105,7 +106,7 @@ export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
     groups.push({ name: '机构与部门', icon: 'building', pages: organizationPages })
   }
   const securityPages: Page[] = []
-  if (permissions.canReadMembers || permissions.canManageMembers) {
+  if (permissions.canReadMembers) {
     securityPages.push({ path: '/tenant/members', title: '成员与账号', name: 'tenant-members' })
   }
   securityPages.push({ path: '/tenant/sessions', title: '本人会话', name: 'tenant-sessions' })
@@ -113,30 +114,77 @@ export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
   return groups
 }
 
-function normalizeScope(scope: VisibleScopePayload): VisibleScope {
+interface ScopeNames {
+  organizations: Map<string, string>
+  stores: Map<string, string>
+  departments: Map<string, string>
+}
+
+const scopeNameCache = new Map<string, Promise<ScopeNames>>()
+
+export function clearScopeNameCache(): void {
+  scopeNameCache.clear()
+}
+
+async function resolveScopeNames(payload: WorkspacePayload): Promise<ScopeNames> {
+  const permissions = payload.permissions
+  const readable = [permissions.canReadOrganizations, permissions.canReadStores, permissions.canReadDepartments]
+  const cacheKey = `${payload.tenant.id}:${readable.map((value) => value ? '1' : '0').join('')}`
+  const cached = scopeNameCache.get(cacheKey)
+  if (cached) return cached
+
+  const filters = { q: '', status: '' as const, page: 1, pageSize: 100 }
+  const scope = { kind: 'tenant' as const }
+  const request = Promise.all([
+    permissions.canReadOrganizations
+      ? entityApi.list(scope, 'organizations', filters).catch(() => undefined)
+      : Promise.resolve(undefined),
+    permissions.canReadStores
+      ? entityApi.list(scope, 'stores', filters).catch(() => undefined)
+      : Promise.resolve(undefined),
+    permissions.canReadDepartments
+      ? entityApi.list(scope, 'departments', filters).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]).then(([organizations, stores, departments]) => {
+    const names: ScopeNames = { organizations: new Map(), stores: new Map(), departments: new Map() }
+    for (const item of organizations?.items ?? []) names.organizations.set(item.id, item.name)
+    for (const item of stores?.items ?? []) names.stores.set(item.id, item.name)
+    for (const item of departments?.items ?? []) names.departments.set(item.id, item.name)
+    return names
+  })
+  scopeNameCache.set(cacheKey, request)
+  return request
+}
+
+function normalizeScope(scope: VisibleScopePayload, index: number, names: ScopeNames): VisibleScope {
   return {
     id: `${scope.organizationId}:${scope.storeId ?? ''}:${scope.departmentId ?? ''}`,
     organizationId: scope.organizationId,
-    organizationName: scope.organizationId,
+    organizationName: names.organizations.get(scope.organizationId) ?? `机构 ${index + 1}`,
     storeId: scope.storeId,
-    storeName: scope.storeId,
+    storeName: scope.storeId ? names.stores.get(scope.storeId) ?? `门店 ${index + 1}` : null,
     departmentId: scope.departmentId,
-    departmentName: scope.departmentId,
+    departmentName: scope.departmentId ? names.departments.get(scope.departmentId) ?? `部门 ${index + 1}` : null,
   }
 }
 
-function normalizeWorkspace(payload: WorkspacePayload): TenantWorkspace {
-  return { ...payload, visibleScopes: payload.visibleScopes.map(normalizeScope) }
+function normalizeWorkspace(payload: WorkspacePayload, names: ScopeNames): TenantWorkspace {
+  return { ...payload, visibleScopes: payload.visibleScopes.map((scope, index) => normalizeScope(scope, index, names)) }
+}
+
+async function workspaceRequest(path: string, resolveNames: boolean, signal?: AbortSignal): Promise<TenantWorkspace> {
+  const payload = await apiRequest<WorkspacePayload>(path, { signal })
+  const names = resolveNames
+    ? await resolveScopeNames(payload)
+    : { organizations: new Map(), stores: new Map(), departments: new Map() } as ScopeNames
+  return normalizeWorkspace(payload, names)
 }
 
 export const workspaceApi = {
-  get: (signal?: AbortSignal) => apiRequest<WorkspacePayload>('/tenant/workspace', { signal })
-    .then(normalizeWorkspace),
+  get: (signal?: AbortSignal) => workspaceRequest('/tenant/workspace', true, signal),
   platformTenant: (tenantId: string, signal?: AbortSignal) =>
-    apiRequest<WorkspacePayload>('/platform/tenants/' + encodeURIComponent(tenantId) + '/workspace', { signal })
-      .then(normalizeWorkspace),
+    workspaceRequest('/platform/tenants/' + encodeURIComponent(tenantId) + '/workspace', false, signal),
 }
-
 export const overviewApi = {
   platform: (signal?: AbortSignal) => apiRequest<PlatformOverviewData>('/platform/overview', { signal }),
   tenant: (signal?: AbortSignal) => apiRequest<TenantOverviewData>('/tenant/overview', { signal }),

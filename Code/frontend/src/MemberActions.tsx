@@ -158,7 +158,7 @@ function visibleScopeLabel(scope: VisibleScope): string {
 function memberScopeLabel(scope: MemberScope, visibleScopes: VisibleScope[]): string {
   const match = visibleScopes.find((item) => item.organizationId === scope.organizationId
     && item.storeId === scope.storeId && item.departmentId === scope.departmentId)
-  return match ? visibleScopeLabel(match) : scope.organizationId
+  return match ? visibleScopeLabel(match) : '机构授权范围（名称不可用）'
 }
 
 function scopeKey(scope: MemberScope, index: number): string {

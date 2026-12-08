@@ -1,0 +1,125 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { App } from '../App'
+
+function response(status: number, body: object): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+const platformAccount = { id: 'account-1', username: 'platform.one', displayName: '平台运营' }
+const tenantAccount = { id: 'member-1', username: 'member.one', displayName: '租户成员' }
+const tenantWorkspace = {
+  account: tenantAccount,
+  tenant: { id: 'tenant-1', code: 'TENANT-001', name: '测试租户', status: 'active' },
+  permissions: {
+    actions: ['tenant.member.read'], canReadOrganizations: false, canManageOrganizations: true,
+    canReadStores: false, canManageStores: false, canReadDepartments: false, canManageDepartments: false,
+    canReadMembers: true, canManageMembers: false,
+  },
+  visibleScopes: [{ organizationId: 'organization-1', storeId: null, departmentId: null }],
+}
+
+afterEach(() => {
+  localStorage.clear()
+})
+
+describe('App dual-cookie routing', () => {
+  it('平台路由只检查平台 me，即使租户会话同时有效', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/auth/me') return response(200, { account: platformAccount })
+        if (url === '/api/platform/overview') return response(200, {
+          tenants: 1, trialTenants: 0, activeTenants: 1, organizations: 2, stores: 3, departments: 4, members: 5,
+        })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter initialEntries={['/platform/overview']}><App /></MemoryRouter>)
+
+    expect(await screen.findByText('平台运营')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/auth/me')).toBe(true)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/auth/me')).toBe(false)
+  })
+
+  it('租户路由只检查租户 me，即使平台会话同时有效', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/auth/me') return response(200, tenantWorkspace)
+        if (url === '/api/tenant/workspace') return response(200, tenantWorkspace)
+        if (url === '/api/tenant/overview') return response(200, {
+          tenant: tenantWorkspace.tenant, organizations: 2, stores: 3, departments: 4, members: 5,
+        })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter initialEntries={['/tenant/overview']}><App /></MemoryRouter>)
+
+    expect(await screen.findByText('租户成员')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/auth/me')).toBe(true)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/auth/me')).toBe(false)
+  })
+
+  it('租户登录页不会被平台 Cookie 自动跳转', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/auth/me') return response(401, { code: 'INVALID_CREDENTIALS' })
+        if (url === '/api/auth/me') return response(200, { account: platformAccount })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter initialEntries={['/login/tenant']}><App /></MemoryRouter>)
+
+    expect(await screen.findByRole('heading', { name: '租户登录' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/auth/me')).toBe(false)
+  })
+
+  it('平台登录页不会被仍有效的租户会话自动跳转', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/auth/me') return response(401, { code: 'INVALID_CREDENTIALS' })
+        if (url === '/api/tenant/auth/me') return response(200, tenantWorkspace)
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter initialEntries={['/login/platform']}><App /></MemoryRouter>)
+
+    expect(await screen.findByRole('heading', { name: '平台登录' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/auth/me')).toBe(false)
+  })
+
+  it('登录入口可以正确切换', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/auth/me' || url === '/api/tenant/auth/me') return response(401, { code: 'INVALID_CREDENTIALS' })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+
+    render(<MemoryRouter initialEntries={['/login/platform']}><App /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: '平台登录' })).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: '租户成员？前往租户登录' }))
+
+    expect(await screen.findByRole('heading', { name: '租户登录' })).toBeInTheDocument()
+    await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/auth/me')).toBe(true))
+  })
+})
