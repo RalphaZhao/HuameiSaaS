@@ -196,6 +196,12 @@ class TenantRepository:
             (tenant_id,),
         )
 
+    def find_tenant_by_normalized_code(self, normalized_code: str) -> dict | None:
+        return self._one(
+            f"SELECT {_TENANT_COLUMNS} FROM tenants WHERE normalized_code = %s",
+            (normalized_code,),
+        )
+
     def list_tenants(
         self, account_id: str, now: datetime, query: str, status: str | None,
         page: int, page_size: int,
@@ -278,7 +284,8 @@ class TenantRepository:
     def lock_invitation(self, invitation_id: str) -> dict | None:
         return self._one(
             "SELECT invitation.id, invitation.tenant_id, invitation.member_id, invitation.status, "
-            "invitation.expires_at, member.username, tenant.code AS tenant_code, tenant.name AS tenant_name "
+            "invitation.expires_at, member.username, member.status AS member_status, "
+"tenant.code AS tenant_code, tenant.name AS tenant_name "
             "FROM tenant_invitations AS invitation "
             "JOIN tenant_members AS member "
             "ON member.tenant_id = invitation.tenant_id AND member.id = invitation.member_id "

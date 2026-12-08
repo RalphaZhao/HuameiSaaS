@@ -21,9 +21,9 @@ class PermissionRepository:
             "FROM platform_account_role_bindings AS binding "
             "JOIN platform_roles AS role ON role.id = binding.role_id "
             "JOIN platform_role_actions AS role_action ON role_action.role_id = role.id "
-            "JOIN permission_actions AS action ON action.id = role_action.action_id "
+            "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
             "WHERE binding.account_id = %(account_id)s AND binding.tenant_id IS NULL "
-            "AND action.code = %(action)s AND " + _BINDING_ACTIVE + " LIMIT 1",
+            "AND permission.code = %(action)s AND " + _BINDING_ACTIVE + " LIMIT 1",
             {"account_id": account_id, "action": action, "now": now},
         )
         return row is not None
@@ -31,17 +31,28 @@ class PermissionRepository:
     def tenant_actions(self, account_id: str, tenant_id: str, now: datetime) -> set[str]:
         with self._connection.cursor() as cursor:
             cursor.execute(
-                "SELECT DISTINCT action.code "
+                "SELECT DISTINCT permission.code "
                 "FROM platform_account_role_bindings AS binding "
                 "JOIN platform_roles AS role ON role.id = binding.role_id "
                 "JOIN platform_role_actions AS role_action ON role_action.role_id = role.id "
-                "JOIN permission_actions AS action ON action.id = role_action.action_id "
+                "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
                 "WHERE binding.account_id = %(account_id)s AND " + _BINDING_ACTIVE + " "
                 "AND (binding.tenant_id = %(tenant_id)s "
-                "OR (binding.tenant_id IS NULL AND action.code = 'platform.tenant.read_all'))",
+                "OR (binding.tenant_id IS NULL AND EXISTS ("
+                "SELECT 1 FROM platform_role_actions AS admin_action "
+                "JOIN permission_actions AS admin_permission ON admin_permission.id = admin_action.action_id "
+                "WHERE admin_action.role_id = role.id AND admin_permission.code = 'platform.tenant.read_all'"
+                ")))",
                 {"account_id": account_id, "tenant_id": tenant_id, "now": now},
             )
             return {row["code"] for row in cursor.fetchall()}
+
+    def lock_platform_account(self, username: str) -> dict | None:
+        return self._one(
+            "SELECT id, username, display_name, status FROM platform_accounts "
+            "WHERE username = %s FOR UPDATE",
+            (username,),
+        )
 
     def assign_role(
         self, binding_id: str, account_id: str, role_code: str, tenant_id: str | None,
