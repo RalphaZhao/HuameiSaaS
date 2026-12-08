@@ -68,6 +68,7 @@ export function SecurityPolicyPage({ audience, onExpired }: { audience: Governan
         failure.code === 'VERSION_CONFLICT'
         || failure.code === 'SECURITY_POLICY_CONFLICT'
         || failure.code === 'POLICY_VERSION_CONFLICT'
+        || failure.code === 'SECURITY_POLICY_VERSION_CONFLICT'
         || failure.status === 409
       ))
       if (failure instanceof ApiError && failure.status === 401) onExpired()
