@@ -65,7 +65,7 @@ describe('RolesPage', () => {
 
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/access/roles/role-1' && call[1]?.method === 'PUT')).toBe(true))
     const call = fetchMock.mock.calls.find((entry) => String(entry[0]) === '/api/access/roles/role-1' && entry[1]?.method === 'PUT')!
-    expect(new Headers(call[1]?.headers).get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/)
+    expect(new Headers(call[1]?.headers).get('Idempotency-Key')).toBeNull()
     expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 3, previewToken: 'preview-token-1', actionCodes: [highAction.code] })
   })
 
@@ -103,12 +103,12 @@ describe('RolesPage', () => {
     expect(screen.getByRole('heading', { name: '版本历史' })).toBeInTheDocument()
   })
 
-  it('租户角色页使用固定 tenantId 并加载 tenant actions', async () => {
+  it('租户角色页只使用明确租户角色和动作接口', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
       async (input) => {
         const url = String(input)
-        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
-        if (url === '/api/access/actions?surface=tenant') return response(200, { items: [lowAction] })
+        if (url.startsWith('/api/tenant/roles?')) return response(200, roleList())
+        if (url === '/api/tenant/actions') return response(200, { items: [lowAction] })
         throw new Error('未预期的请求：' + url)
       },
     )
@@ -116,9 +116,9 @@ describe('RolesPage', () => {
     render(<RolesPage context="tenant" tenantId="tenant-1" onExpired={vi.fn()} />)
 
     await screen.findByText('平台运营角色')
-    const roleListCall = fetchMock.mock.calls.find((call) => String(call[0]).startsWith('/api/access/roles?'))
-    expect(String(roleListCall?.[0])).toContain('tenantId=tenant-1')
-    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/access/actions?surface=tenant')).toBe(true)
+    const roleListCall = fetchMock.mock.calls.find((call) => String(call[0]).startsWith('/api/tenant/roles?'))
+    expect(String(roleListCall?.[0]).startsWith('/api/tenant/roles?')).toBe(true)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/actions')).toBe(true)
   })
 
   it('租户模板和专属角色没有 tenantId 时不查询', async () => {

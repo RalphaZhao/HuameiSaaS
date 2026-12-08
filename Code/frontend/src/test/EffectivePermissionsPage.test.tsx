@@ -25,7 +25,7 @@ describe('EffectivePermissionsPage', () => {
             status: 'active', version: 1, invitation: null, scopes: [],
           }], total: 1, page: 1, pageSize: 100,
         })
-        if (url === '/api/access/actions?surface=tenant') return response(200, {
+        if (url === '/api/tenant/actions') return response(200, {
           items: [{ code: 'tenant.member.read', name: '查看成员', description: '读取成员', risk: 'low', surface: 'tenant_custom', highRisk: false }],
         })
         if (url === '/api/tenant/effective-permissions/check' && init?.method === 'POST') return response(200, {

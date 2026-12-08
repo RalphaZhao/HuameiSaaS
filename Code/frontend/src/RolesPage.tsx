@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
 import {
   roleApi,
@@ -13,7 +13,6 @@ import {
   type RoleSurface,
   type RoleWriteInput,
 } from './governance'
-import { IdempotencyKeys } from './idempotency'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 
 const pageSize = 20
@@ -65,7 +64,6 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
   const [reason, setReason] = useState('')
   const [members, setMembers] = useState<RoleMember[]>([])
   const [versions, setVersions] = useState<RoleVersion[]>([])
-  const idempotency = useRef(new IdempotencyKeys())
 
   useEffect(() => {
     if (surface !== 'platform' && !tenantId) {
@@ -77,7 +75,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
     const controller = new AbortController()
     setPending(true)
     setError('')
-    roleApi.list(filters, controller.signal).then(setResult).catch((failure: unknown) => {
+    roleApi.list({ kind: context, tenantId: tenantId || undefined }, filters, controller.signal).then(setResult).catch((failure: unknown) => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
         setResult(initialList)
@@ -92,7 +90,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
 
   useEffect(() => {
     const controller = new AbortController()
-    roleApi.actions(surface === 'platform' ? 'platform' : 'tenant', controller.signal).then((data) => setActions(data.items)).catch(() => setActions([]))
+    roleApi.actionsFor({ kind: context, tenantId: tenantId || undefined }, surface === 'platform' ? 'platform' : 'tenant', controller.signal).then((data) => setActions(data.items)).catch(() => setActions([]))
     return () => controller.abort()
   }, [surface])
 
@@ -118,7 +116,9 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
     clearAction()
     try {
       const [detail, memberData, versionData] = await Promise.all([
-        roleApi.detail(role.id), roleApi.members(role.id), roleApi.versions(role.id),
+        roleApi.detail({ kind: context, tenantId: tenantId || undefined }, role.id),
+        roleApi.members({ kind: context, tenantId: tenantId || undefined }, role.id),
+        roleApi.versions({ kind: context, tenantId: tenantId || undefined }, role.id),
       ])
       setSelected(detail)
       setMembers(memberData.items)
@@ -164,7 +164,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
         surface: editing?.surface ?? surface, tenantId: tenantId || null,
         actionCodes: form.actionCodes, version: form.version,
       }
-      const data = await roleApi.preview({ ...payload, roleId: editing?.id ?? null })
+      const data = await roleApi.preview({ kind: context, tenantId: tenantId || undefined }, { ...payload, roleId: editing?.id ?? null })
       setPreview(data)
       setNotice('差异预览已生成，请确认后保存。')
     } catch (failure) {
@@ -195,10 +195,9 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
         surface: editing?.surface ?? surface, tenantId: tenantId || null,
         actionCodes: form.actionCodes, version: form.version, previewToken: preview.previewToken,
       }
-      const fingerprint = { ...payload, editingId: editing?.id ?? null }
-      const key = idempotency.current.keyFor({ operation: editing ? 'access.role.update' : 'access.role.create', resourceId: editing?.id ?? null }, fingerprint)
-      const saved = editing ? await roleApi.update(editing.id, payload, key) : await roleApi.create(payload, key)
-      idempotency.current.clear()
+      const saved = editing
+        ? await roleApi.update({ kind: context, tenantId: tenantId || undefined }, editing.id, payload)
+        : await roleApi.create({ kind: context, tenantId: tenantId || undefined }, payload)
       setSelected(saved)
       setEditing(undefined)
       setCreating(false)
@@ -228,7 +227,7 @@ export function RolesPage({ onExpired, context = 'platform', tenantId: fixedTena
     try {
       const next: RoleStatus = target.status === 'active' ? 'disabled' : 'active'
       const body = { version: target.version, status: next, reason: submittedReason }
-      const updated = await roleApi.changeStatus(target.id, body.version, body.status, body.reason, idempotency.current.keyFor({ operation: 'access.role.status', resourceId: target.id }, body))
+      const updated = await roleApi.changeStatus({ kind: context, tenantId: tenantId || undefined }, target.id, body.version, body.status, body.reason)
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)

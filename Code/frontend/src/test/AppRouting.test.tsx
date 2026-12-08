@@ -178,4 +178,42 @@ describe('App dual-cookie routing', () => {
     render(<MemoryRouter initialEntries={['/tenant/effective-permissions']}><App /></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: '无权限访问' })).toBeInTheDocument()
   })
+
+  it('双 Cookie 下租户角色页只调用租户角色和动作接口', async () => {
+    const roleWorkspace = {
+      ...tenantWorkspace,
+      permissions: {
+        ...tenantWorkspace.permissions,
+        actions: ['tenant.role.read'],
+        canReadOrganizations: false,
+        canReadStores: false,
+        canReadDepartments: false,
+        canReadMembers: false,
+        canManageMembers: false,
+      },
+    }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/auth/me') return response(200, roleWorkspace)
+        if (url === '/api/tenant/workspace') return response(200, roleWorkspace)
+        if (url.startsWith('/api/tenant/roles?')) return response(200, {
+          items: [], total: 0, page: 1, pageSize: 20,
+          permissions: { canCreate: false, canEdit: false, canDisable: false, canPreview: false },
+        })
+        if (url === '/api/tenant/actions') return response(200, { items: [] })
+        if (url === '/api/auth/me') throw new Error('不得检查平台会话')
+        if (url.startsWith('/api/access/')) throw new Error('不得调用通用 access 接口')
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={['/tenant/roles']}><App /></MemoryRouter>)
+
+    expect(await screen.findByRole('heading', { name: '角色与权限', level: 2 })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/tenant/roles?'))).toBe(true)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/actions')).toBe(true)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/auth/me')).toBe(false)
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/access/'))).toBe(false)
+  })
 })

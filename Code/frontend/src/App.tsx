@@ -184,7 +184,7 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
   const [platformActions, setPlatformActions] = useState<string[]>([])
   useEffect(() => {
     const controller = new AbortController()
-    roleApi.actions('platform', controller.signal).then((data) => {
+    roleApi.actionsFor({ kind: 'platform' }, 'platform', controller.signal).then((data) => {
       setPlatformActions(data.items.map((action) => action.code))
     }).catch(() => setPlatformActions([]))
     return () => controller.abort()

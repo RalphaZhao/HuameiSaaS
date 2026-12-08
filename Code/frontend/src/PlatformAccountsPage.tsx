@@ -66,7 +66,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    roleApi.list({ q: '', surface: 'platform', status: 'active', tenantId: '', page: 1, pageSize: 100 }, controller.signal)
+    roleApi.list({ kind: 'platform' }, { q: '', surface: 'platform', status: 'active', tenantId: '', page: 1, pageSize: 100 }, controller.signal)
       .then((data) => setRoles(data.items)).catch(() => setRoles([]))
     return () => controller.abort()
   }, [])
@@ -139,7 +139,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     clearAction()
     try {
       const body = { displayName: profile.displayName.trim(), contact: profile.contact.trim(), version: selected.version }
-      const updated = await accountApi.update(selected.id, body.displayName, body.contact, body.version, idempotency.current.keyFor({ operation: 'platform.account.update', resourceId: selected.id }, body))
+      const updated = await accountApi.update(selected.id, body.displayName, body.contact, body.version)
       setSelected(updated)
       setRevision((value) => value + 1)
       setNotice('账号资料已更新。')
@@ -164,7 +164,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     clearAction()
     try {
       const body = { version: selected.version, status: target, reason: submittedReason }
-      const updated = await accountApi.changeStatus(selected.id, body.version, body.status, body.reason, idempotency.current.keyFor({ operation: 'platform.account.status', resourceId: selected.id }, body))
+      const updated = await accountApi.changeStatus(selected.id, body.version, body.status, body.reason)
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -190,7 +190,7 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     try {
       const bindingsForApi: AccountRoleBindingInput[] = bindings.map(({ status: _status, ...binding }) => binding)
       const body = { version: selected.version, bindings: bindingsForApi, reason: submittedReason }
-      const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason, idempotency.current.keyFor({ operation: 'platform.account.bindings', resourceId: selected.id }, body))
+      const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason)
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)

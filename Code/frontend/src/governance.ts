@@ -94,12 +94,12 @@ export const accountApi = {
     apiRequest<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), { signal }),
   create: (input: AccountCreateInput, idempotencyKey: string) =>
     write<PlatformAccount>('/platform/accounts', 'POST', input, idempotencyKey),
-  update: (id: string, displayName: string, contact: string, version: number, idempotencyKey: string) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), 'PATCH', { displayName, contact, version }, idempotencyKey),
-  changeStatus: (id: string, version: number, status: PlatformAccountStatus, reason: string, idempotencyKey: string) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }, idempotencyKey),
-  bindRoles: (id: string, version: number, bindings: AccountRoleBindingInput[], reason: string, idempotencyKey: string) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/role-bindings', 'PUT', { version, bindings, reason }, idempotencyKey),
+  update: (id: string, displayName: string, contact: string, version: number) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), 'PATCH', { displayName, contact, version }),
+  changeStatus: (id: string, version: number, status: PlatformAccountStatus, reason: string) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }),
+  bindRoles: (id: string, version: number, bindings: AccountRoleBindingInput[], reason: string) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/role-bindings', 'PUT', { version, bindings, reason }),
 }
 
 export interface PermissionAction {
@@ -200,54 +200,76 @@ export interface RoleOptionContext {
   tenantId?: string
 }
 
-export const roleApi = {
-  actions: (surface: 'platform' | 'tenant', signal?: AbortSignal) =>
-    apiRequest<{ items: PermissionAction[] }>(`/access/actions?surface=${surface}`, { signal }),
+function roleBase(context: RoleOptionContext): string {
+  return context.kind === 'tenant' ? '/tenant/roles' : '/access/roles'
+}
 
+export const roleApi = {
   actionsFor: (context: RoleOptionContext, surface: 'platform' | 'tenant', signal?: AbortSignal) => {
-    void context
-    return roleApi.actions(surface, signal)
+    if (context.kind === 'tenant') return apiRequest<{ items: PermissionAction[] }>('/tenant/actions', { signal })
+    return apiRequest<{ items: PermissionAction[] }>(`/access/actions?surface=${surface}`, { signal })
   },
 
-  list: (filters: RoleFilters, signal?: AbortSignal) => {
+  list: (context: RoleOptionContext, filters: RoleFilters, signal?: AbortSignal) => {
     const params = new URLSearchParams({
-      surface: filters.surface, page: String(filters.page), pageSize: String(filters.pageSize),
+      page: String(filters.page), pageSize: String(filters.pageSize),
     })
+    if (context.kind === 'platform') params.set('surface', filters.surface)
     if (filters.q) params.set('q', filters.q)
     if (filters.status) params.set('status', filters.status)
-    if (filters.tenantId) params.set('tenantId', filters.tenantId)
-    return apiRequest<RoleList>('/access/roles?' + params.toString(), { signal })
+    if (context.kind === 'platform' && filters.tenantId) params.set('tenantId', filters.tenantId)
+    return apiRequest<RoleList>(roleBase(context) + '?' + params.toString(), { signal })
   },
 
-  options: (context: RoleOptionContext, signal?: AbortSignal) => {
-    const surface = context.kind === 'tenant' ? 'tenant_custom' : 'tenant_custom'
-    const params = new URLSearchParams({ surface, status: 'active', page: '1', pageSize: '100' })
-    if (context.tenantId) params.set('tenantId', context.tenantId)
-    return apiRequest<RoleList>('/access/roles?' + params.toString(), { signal })
+  options: async (context: RoleOptionContext, signal?: AbortSignal): Promise<RoleList> => {
+    const baseParams = { status: 'active', page: '1', pageSize: '100' }
+    if (context.kind === 'tenant') {
+      return apiRequest<RoleList>(roleBase(context) + '?' + new URLSearchParams(baseParams).toString(), { signal })
+    }
+    const request = (surface: RoleSurface) => {
+      const params = new URLSearchParams({ ...baseParams, surface })
+      if (context.tenantId) params.set('tenantId', context.tenantId)
+      return apiRequest<RoleList>(roleBase(context) + '?' + params.toString(), { signal })
+    }
+    const [templates, custom] = await Promise.all([request('tenant_template'), request('tenant_custom')])
+    const items = [...templates.items, ...custom.items].filter((role, index, all) =>
+      all.findIndex((item) => item.id === role.id) === index)
+    return {
+      items,
+      total: items.length,
+      page: 1,
+      pageSize: 100,
+      permissions: {
+        canCreate: templates.permissions.canCreate || custom.permissions.canCreate,
+        canEdit: templates.permissions.canEdit || custom.permissions.canEdit,
+        canDisable: templates.permissions.canDisable || custom.permissions.canDisable,
+        canPreview: templates.permissions.canPreview || custom.permissions.canPreview,
+      },
+    }
   },
 
-  detail: (id: string, signal?: AbortSignal) =>
-    apiRequest<Role>('/access/roles/' + encodeURIComponent(id), { signal }),
+  detail: (context: RoleOptionContext, id: string, signal?: AbortSignal) =>
+    apiRequest<Role>(roleBase(context) + '/' + encodeURIComponent(id), { signal }),
 
-  preview: (input: Omit<RoleWriteInput, 'previewToken'> & { roleId: string | null }) =>
-    apiRequest<RolePreview>('/access/roles/revision-preview', {
+  preview: (context: RoleOptionContext, input: Omit<RoleWriteInput, 'previewToken'> & { roleId: string | null }) =>
+    apiRequest<RolePreview>(roleBase(context) + '/revision-preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }),
 
-  create: (input: RoleWriteInput, idempotencyKey: string) =>
-    write<Role>('/access/roles', 'POST', input, idempotencyKey),
+  create: (context: RoleOptionContext, input: RoleWriteInput) =>
+    write<Role>(roleBase(context), 'POST', input),
 
-  update: (id: string, input: RoleWriteInput, idempotencyKey: string) =>
-    write<Role>('/access/roles/' + encodeURIComponent(id), 'PUT', input, idempotencyKey),
+  update: (context: RoleOptionContext, id: string, input: RoleWriteInput) =>
+    write<Role>(roleBase(context) + '/' + encodeURIComponent(id), 'PUT', input),
 
-  changeStatus: (id: string, version: number, status: RoleStatus, reason: string, idempotencyKey: string) =>
-    write<Role>('/access/roles/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }, idempotencyKey),
+  changeStatus: (context: RoleOptionContext, id: string, version: number, status: RoleStatus, reason: string) =>
+    write<Role>(roleBase(context) + '/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }),
 
-  members: (id: string, signal?: AbortSignal) =>
-    apiRequest<{ items: RoleMember[] }>('/access/roles/' + encodeURIComponent(id) + '/members', { signal }),
+  members: (context: RoleOptionContext, id: string, signal?: AbortSignal) =>
+    apiRequest<{ items: RoleMember[] }>(roleBase(context) + '/' + encodeURIComponent(id) + '/members', { signal }),
 
-  versions: (id: string, signal?: AbortSignal) =>
-    apiRequest<{ items: RoleVersion[] }>('/access/roles/' + encodeURIComponent(id) + '/versions', { signal }),
+  versions: (context: RoleOptionContext, id: string, signal?: AbortSignal) =>
+    apiRequest<{ items: RoleVersion[] }>(roleBase(context) + '/' + encodeURIComponent(id) + '/versions', { signal }),
 }
 export interface GrantScope {
   scopeType: ScopeType
