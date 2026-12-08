@@ -69,6 +69,7 @@ const messages: Record<string, string> = {
   INVALID_GRANT_STATUS: '当前授权状态不允许执行该操作。',
   INVALID_CREDENTIALS: '租户编码、账号或密码错误，请确认账号属于当前登录入口。',
   UNAUTHENTICATED: '会话已结束，请重新登录。',
+  AUTH_UNAVAILABLE: '后端认证服务未连接数据库。请在后端配置 HUAMEI_MYSQL_URL，然后重启后端并点击重试。',
   FORBIDDEN: '当前账号无权执行此操作。',
   FORBIDDEN_ORIGIN: '请求来源未获授权。',
   UNSUPPORTED_MEDIA_TYPE: '请求格式不受支持，请使用 JSON 提交。',
