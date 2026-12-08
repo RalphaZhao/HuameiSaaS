@@ -210,10 +210,11 @@ class TenantRepository:
         parameters: dict[str, Any] = {"account_id": account_id, "now": now}
         if query:
             conditions.append(
-                "(t.name LIKE %(query)s OR t.normalized_code LIKE %(query)s "
-                "OR t.normalized_subject_identifier LIKE %(query)s)"
+                "(t.name LIKE %(query)s OR t.normalized_code LIKE %(normalized_query)s "
+                "OR t.normalized_subject_identifier LIKE %(normalized_query)s)"
             )
             parameters["query"] = f"%{query}%"
+            parameters["normalized_query"] = f"%{query.upper()}%"
         if status:
             conditions.append("t.status = %(status)s")
             parameters["status"] = status

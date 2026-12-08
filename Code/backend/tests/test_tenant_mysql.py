@@ -240,7 +240,9 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         other_name = self.create_account(role="platform_operator")
         first = await self.client()
         second = await self.client(other_name)
-        first_tenant = (await self.onboard(first, self.payload())).json()["tenantId"]
+        first_payload = self.payload()
+        payload_code = first_payload["tenant"]["code"]
+        first_tenant = (await self.onboard(first, first_payload)).json()["tenantId"]
         second_tenant = (await self.onboard(second, self.payload())).json()["tenantId"]
 
         first_rows = (await first.get("/platform/tenants?pageSize=100")).json()["items"]
@@ -249,6 +251,8 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         self.assertNotIn(second_tenant, {row["id"] for row in first_rows})
         self.assertIn(second_tenant, {row["id"] for row in second_rows})
         self.assertNotIn(first_tenant, {row["id"] for row in second_rows})
+        search = (await first.get("/platform/tenants?q=" + payload_code.lower())).json()["items"]
+        self.assertIn(first_tenant, {row["id"] for row in search})
         self.assertEqual((await first.get(f"/platform/tenants/{second_tenant}")).status_code, 404)
         update = await first.patch(f"/platform/tenants/{second_tenant}", json={
             "version": 1, "legalName": "越权修改", "subjectIdentifier": "NO",
