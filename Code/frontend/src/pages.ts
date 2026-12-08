@@ -1,8 +1,22 @@
-export const groups = [
+export type IconName = 'shop' | 'grid' | 'pulse' | 'building' | 'users' | 'shield'
+
+export interface Page {
+  path: string
+  title: string
+  name: string
+}
+
+export interface MenuGroup {
+  name: string
+  icon: IconName
+  pages: Page[]
+}
+
+export const groups: MenuGroup[] = [
   {
     name: '工作台',
     icon: 'grid',
-    pages: [{ path: '/overview', title: '概览', name: 'overview' }],
+    pages: [{ path: '/platform/overview', title: '平台总览', name: 'platform-overview' }],
   },
   {
     name: '系统状态',
@@ -11,16 +25,15 @@ export const groups = [
   },
   {
     name: '登录与安全',
-    icon: 'grid',
+    icon: 'shield',
     pages: [{ path: '/sessions', title: '登录会话', name: 'sessions' }],
   },
   {
     name: '租户管理',
-    icon: 'grid',
+    icon: 'building',
     pages: [{ path: '/tenants', title: '入驻租户', name: 'tenants' }],
   },
-] as const
+]
 
-export type Page = (typeof groups)[number]['pages'][number]
-export const pages = groups.flatMap<Page>(({ pages }) => pages)
+export const pages = groups.flatMap((group) => group.pages)
 export const homePage = groups[0].pages[0]
