@@ -139,8 +139,8 @@ class TenantRepository:
     ) -> None:
         self._write(
             "INSERT INTO tenant_roles "
-            "(id, tenant_id, code, name, description, version, status, created_at) "
-            "VALUES (%s, %s, 'tenant_admin', '租户管理员', '开通时创建的租户管理角色', 1, 'active', %s)",
+            "(id, tenant_id, code, name, description, version, status, created_at, surface) "
+            "VALUES (%s, %s, 'tenant_admin', '租户管理员', '开通时创建的租户管理角色', 1, 'active', %s, 'tenant_template')",
             (role_id, tenant_id, now),
         )
         placeholders = ", ".join(["%s"] * len(action_codes))
