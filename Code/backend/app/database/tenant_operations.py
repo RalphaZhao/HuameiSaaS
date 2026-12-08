@@ -395,7 +395,7 @@ class TenantOperationsRepository:
             "VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s) "
             "ON DUPLICATE KEY UPDATE provider = VALUES(provider), encrypted_token = VALUES(encrypted_token), "
             "status = 'pending', attempts = 0, next_attempt_at = VALUES(next_attempt_at), "
-            "last_error = NULL, updated_at = VALUES(updated_at)",
+            "lease_until = NULL, lease_token = NULL, last_error = NULL, updated_at = VALUES(updated_at)",
             (outbox_id, tenant_id, invitation_id, provider, encrypted_token, now, now, now),
         )
 
@@ -403,7 +403,7 @@ class TenantOperationsRepository:
         return self._one(
             "SELECT outbox.id, outbox.tenant_id, outbox.invitation_id, outbox.provider, "
             "outbox.encrypted_token, outbox.status, outbox.attempts, outbox.next_attempt_at, "
-            "outbox.lease_until, outbox.last_error, member.username "
+            "outbox.lease_until, outbox.lease_token, outbox.last_error, member.username "
             "FROM tenant_invitation_outbox AS outbox "
             "JOIN tenant_members AS member ON member.tenant_id = outbox.tenant_id "
             "JOIN tenant_invitations AS invitation ON invitation.tenant_id = outbox.tenant_id "
@@ -413,28 +413,33 @@ class TenantOperationsRepository:
             (invitation_id,),
         )
 
-    def mark_outbox_processing(self, outbox_id: str, lease_until: datetime, now: datetime) -> None:
-        self._write(
-            "UPDATE tenant_invitation_outbox SET status = 'processing', attempts = attempts + 1, "
-            "lease_until = %s, last_error = NULL, updated_at = %s WHERE id = %s",
-            (lease_until, now, outbox_id),
-        )
-
-    def mark_outbox_delivered(self, outbox_id: str, now: datetime) -> None:
-        self._write(
-            "UPDATE tenant_invitation_outbox SET status = 'delivered', lease_until = NULL, "
-            "last_error = NULL, updated_at = %s WHERE id = %s",
-            (now, outbox_id),
-        )
-
-    def mark_outbox_retry(
-        self, outbox_id: str, error_code: str, next_attempt_at: datetime, now: datetime,
+    def mark_outbox_processing(
+        self, outbox_id: str, lease_until: datetime, lease_token: str, now: datetime,
     ) -> None:
         self._write(
-            "UPDATE tenant_invitation_outbox SET status = 'pending', lease_until = NULL, "
-            "next_attempt_at = %s, last_error = %s, updated_at = %s WHERE id = %s",
-            (next_attempt_at, error_code[:255], now, outbox_id),
+            "UPDATE tenant_invitation_outbox SET status = 'processing', attempts = attempts + 1, "
+            "lease_until = %s, lease_token = %s, last_error = NULL, updated_at = %s WHERE id = %s",
+            (lease_until, lease_token, now, outbox_id),
         )
+
+    def mark_outbox_delivered(self, outbox_id: str, lease_token: str, now: datetime) -> bool:
+        return self._write_count(
+            "UPDATE tenant_invitation_outbox SET status = 'delivered', lease_until = NULL, "
+            "lease_token = NULL, last_error = NULL, updated_at = %s "
+            "WHERE id = %s AND status = 'processing' AND lease_token = %s",
+            (now, outbox_id, lease_token),
+        ) == 1
+
+    def mark_outbox_retry(
+        self, outbox_id: str, lease_token: str, error_code: str,
+        next_attempt_at: datetime, now: datetime,
+    ) -> bool:
+        return self._write_count(
+            "UPDATE tenant_invitation_outbox SET status = 'pending', lease_until = NULL, "
+            "lease_token = NULL, next_attempt_at = %s, last_error = %s, updated_at = %s "
+            "WHERE id = %s AND status = 'processing' AND lease_token = %s",
+            (next_attempt_at, error_code[:255], now, outbox_id, lease_token),
+        ) == 1
 
     def invitation_tenant_id(self, invitation_id: str) -> str | None:
         row = self._one(
@@ -590,3 +595,7 @@ class TenantOperationsRepository:
     def _write(self, sql: str, parameters: tuple) -> None:
         with self._connection.cursor() as cursor:
             cursor.execute(sql, parameters)
+
+    def _write_count(self, sql: str, parameters: tuple) -> int:
+        with self._connection.cursor() as cursor:
+            return cursor.execute(sql, parameters)

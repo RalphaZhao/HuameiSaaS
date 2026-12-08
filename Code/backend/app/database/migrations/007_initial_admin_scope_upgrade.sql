@@ -41,6 +41,19 @@ PREPARE add_outbox_lease_stmt FROM @add_outbox_lease;
 EXECUTE add_outbox_lease_stmt;
 DEALLOCATE PREPARE add_outbox_lease_stmt;
 
+SET @add_outbox_lease_token = IF(
+    EXISTS(
+        SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitation_outbox'
+          AND COLUMN_NAME = 'lease_token'
+    ),
+    'SELECT 1',
+    'ALTER TABLE tenant_invitation_outbox ADD COLUMN lease_token CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER lease_until'
+);
+PREPARE add_outbox_lease_token_stmt FROM @add_outbox_lease_token;
+EXECUTE add_outbox_lease_token_stmt;
+DEALLOCATE PREPARE add_outbox_lease_token_stmt;
+
 UPDATE tenant_members AS member
 JOIN (
     SELECT ranked.member_id

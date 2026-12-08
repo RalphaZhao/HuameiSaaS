@@ -13,6 +13,7 @@ from app.database import Database
 from app.database.auth import AuthRepository
 from app.database.migration import migrate
 from app.models.auth import Username
+from app.services.access import AccessError
 from app.services.auth import PASSWORDS
 from app.services.tenant_control import TenantControlService
 

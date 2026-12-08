@@ -101,7 +101,7 @@ class TenantControlService:
         if tenant_id is None:
             raise ValueError("邀请不存在")
         delivered_at = InvitationOutboxService(self._database, settings).attempt(
-            tenant_id, invitation_id, request_id,
+            tenant_id, invitation_id, request_id, respect_backoff=True,
         )
         return delivered_at is not None
 
