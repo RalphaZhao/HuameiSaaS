@@ -1,4 +1,6 @@
 from datetime import UTC, datetime, timedelta
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 from app.cli import assign_platform_role, create_platform_account
@@ -295,6 +297,23 @@ class SecurityPolicyMySQLTests(GovernanceMySQLBase):
             {"delivered"},
         )
         self.assertEqual(len(list(Path(temp.name).glob("recovery-*.txt"))), 2)
+
+    async def test_recovery_capability_matches_health_when_directory_unwritable(self) -> None:
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.app.state.recovery_service._settings.recovery_delivery_dir = temp.name
+        with patch("app.config.os.access", return_value=False):
+            health = await self.platform.get("/health")
+            platform_capabilities = await self.platform.get("/auth/recovery/capabilities")
+            tenant_capabilities = await self.platform.get(
+                "/auth/recovery/capabilities", params={"tenantCode": self.tenant_code},
+            )
+        self.assertEqual(health.status_code, 200, health.text)
+        self.assertFalse(health.json()["recoveryDeliveryReady"])
+        for response in (platform_capabilities, tenant_capabilities):
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertFalse(response.json()["enabled"])
+            self.assertEqual(response.json()["provider"], "disabled")
 
     async def test_reauth_attempt_persistence_expiry_and_failure_audit(self) -> None:
         challenge = await self.platform.post("/auth/reauth/challenges", json={

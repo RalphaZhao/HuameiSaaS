@@ -30,12 +30,7 @@ class RecoveryService:
         self._outbox = RecoveryOutboxService(database, settings)
 
     def capabilities(self, tenant_code: str | None = None) -> RecoveryCapabilities:
-        enabled = (
-            self._settings.recovery_enabled
-            and self._settings.recovery_provider == "manual"
-            and self._settings.recovery_outbox_key is not None
-            and self._settings.recovery_delivery_dir is not None
-        )
+        enabled = self._settings.recovery_delivery_ready
         ttl = RECOVERY_LIFETIME_SECONDS
         if self._database is not None:
             with self._database.transaction() as connection:
