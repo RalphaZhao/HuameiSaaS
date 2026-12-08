@@ -108,6 +108,24 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             cursor.execute(sql, parameters)
             return list(cursor.fetchall())
 
+    def create_read_only_role(self) -> str:
+        role_code = "tenant-read-" + secrets.token_hex(6)
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO platform_roles "
+                "(id, code, name, description, version, status, created_at) "
+                "VALUES (%s, %s, '??????', '????????', 1, 'active', UTC_TIMESTAMP(6))",
+                (str(uuid4()), role_code),
+            )
+            cursor.execute(
+                "INSERT INTO platform_role_actions (role_id, action_id) "
+                "SELECT role.id, permission.id FROM platform_roles AS role "
+                "JOIN permission_actions AS permission ON permission.code = 'platform.tenant.read' "
+                "WHERE role.code = %s",
+                (role_code,),
+            )
+        return role_code
+
     async def test_migration_is_idempotent_and_seeds_required_objects(self) -> None:
         migrate(self.database)
         placeholders = ", ".join(["%s"] * len(EXPECTED_TABLES))
@@ -124,7 +142,8 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         ))
         action_count = self.one(
             "SELECT COUNT(*) AS total FROM permission_actions "
-            "WHERE code IN ('platform.tenant.onboard', 'platform.tenant.update', 'tenant.member.read')",
+            "WHERE code IN ('platform.tenant.onboard', 'platform.tenant.update', "
+            "'platform.tenant.member.read')",
         )
         self.assertEqual(action_count["total"], 3)
 
@@ -133,7 +152,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             cursor.execute("DELETE FROM schema_migrations")
         migrate(self.database)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003"])
 
     async def test_onboarding_idempotency_conflict_and_audit(self) -> None:
         client = await self.client()
@@ -224,6 +243,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         self.assertTrue(body["members"][0]["invitation"]["expiresAt"].endswith("Z"))
         self.assertTrue(body["permissions"]["canUpdate"])
         self.assertTrue(body["permissions"]["canChangeStatus"])
+        self.assertTrue(body["permissions"]["canReadMembers"])
 
     async def test_concurrent_idempotency_returns_one_create_and_one_replay(self) -> None:
         first = await self.client()
@@ -265,6 +285,18 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         roleless_client = await self.client(roleless)
         self.assertFalse((await roleless_client.get("/platform/capabilities")).json()["canOnboardTenants"])
         self.assertEqual((await roleless_client.get("/platform/tenants")).json()["items"], [])
+
+        memberless_name = self.create_account()
+        memberless_role = self.create_read_only_role()
+        assign_platform_role(
+            self.database, memberless_name, memberless_role,
+            self.one("SELECT code FROM tenants WHERE id = %s", (first_tenant,))["code"],
+        )
+        memberless_client = await self.client(memberless_name)
+        memberless_detail = await memberless_client.get(f"/platform/tenants/{first_tenant}")
+        self.assertEqual(memberless_detail.status_code, 200, memberless_detail.text)
+        self.assertEqual(memberless_detail.json()["members"], [])
+        self.assertFalse(memberless_detail.json()["permissions"]["canReadMembers"])
 
     async def test_version_status_matrix_and_business_audit(self) -> None:
         client = await self.client()

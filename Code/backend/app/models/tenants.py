@@ -152,6 +152,7 @@ class Member(ApiModel):
 class TenantPermissions(ApiModel):
     can_update: bool
     can_change_status: bool
+    can_read_members: bool
 
 
 class TenantDetail(ApiModel):

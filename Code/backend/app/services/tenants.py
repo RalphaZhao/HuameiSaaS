@@ -33,6 +33,7 @@ from app.services.tenancy_rules import (
     PLATFORM_STATUS,
     PLATFORM_UPDATE,
     TENANT_ADMIN_ACTIONS,
+    TENANT_MEMBER_READ,
     can_transition,
     canonical_request_digest,
     normalize_code,
@@ -81,19 +82,21 @@ class TenantService:
             actions = PermissionRepository(connection).tenant_actions(account["id"], tenant_id, now)
             if row is None or PLATFORM_READ not in actions:
                 raise _not_found()
+            can_read_members = TENANT_MEMBER_READ in actions
             members = []
-            for item in repo.list_members(tenant_id):
-                invitation = None
-                if item["invitation_id"] is not None:
-                    invitation = Invitation(
-                        id=item["invitation_id"],
-                        status=item["invitation_status"],
-                        expires_at=_utc(item["invitation_expires_at"]),
-                    )
-                members.append(Member(
-                    id=item["id"], username=item["username"], display_name=item["display_name"],
-                    contact=item["contact"], status=item["status"], invitation=invitation,
-                ))
+            if can_read_members:
+                for item in repo.list_members(tenant_id):
+                    invitation = None
+                    if item["invitation_id"] is not None:
+                        invitation = Invitation(
+                            id=item["invitation_id"],
+                            status=item["invitation_status"],
+                            expires_at=_utc(item["invitation_expires_at"]),
+                        )
+                    members.append(Member(
+                        id=item["id"], username=item["username"], display_name=item["display_name"],
+                        contact=item["contact"], status=item["status"], invitation=invitation,
+                    ))
             return TenantDetail(
                 tenant=_tenant(row),
                 organizations=[Organization(**item) for item in repo.list_organizations(tenant_id)],
@@ -103,6 +106,7 @@ class TenantService:
                 permissions=TenantPermissions(
                     can_update=PLATFORM_UPDATE in actions,
                     can_change_status=PLATFORM_STATUS in actions,
+                    can_read_members=can_read_members,
                 ),
             )
 
