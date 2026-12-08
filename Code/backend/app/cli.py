@@ -2,7 +2,6 @@ import argparse
 import sys
 from datetime import UTC, datetime
 from getpass import getpass
-from pathlib import Path
 from uuid import uuid4
 
 import pymysql
@@ -11,17 +10,9 @@ from pydantic import TypeAdapter, ValidationError
 from app.config import Settings
 from app.database import Database
 from app.database.auth import AuthRepository
+from app.database.migration import migrate
 from app.models.auth import Username
 from app.services.auth import PASSWORDS
-
-
-def migrate(database: Database) -> None:
-    migrations = Path(__file__).parent / "database" / "migrations"
-    with database.connect() as connection, connection.cursor() as cursor:
-        for migration in sorted(migrations.glob("*.sql")):
-            for statement in migration.read_text(encoding="utf-8").split(";"):
-                if statement.strip():
-                    cursor.execute(statement)
 
 
 def create_platform_account(database: Database, username: str, display_name: str, password: str) -> None:
