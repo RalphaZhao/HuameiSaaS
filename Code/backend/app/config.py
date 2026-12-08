@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     mysql_url: SecretStr | None = None
     auth_origins: str = "http://127.0.0.1:5173"
     auth_cookie_secure: bool = True
+    invitation_delivery_provider: str = "controlled"
+    invitation_delivery_dir: str | None = None
+    invitation_outbox_key: SecretStr | None = None
 
     @field_validator("auth_origins")
     @classmethod
@@ -33,3 +36,9 @@ class Settings(BaseSettings):
     @property
     def allowed_auth_origins(self) -> frozenset[str]:
         return frozenset(self.auth_origins.split(","))
+
+    @property
+    def invitation_delivery_ready(self) -> bool:
+        if self.invitation_delivery_provider != "controlled":
+            return False
+        return self.invitation_outbox_key is not None

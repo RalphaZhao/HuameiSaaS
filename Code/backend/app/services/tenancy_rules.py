@@ -12,6 +12,21 @@ PLATFORM_READ = "platform.tenant.read"
 PLATFORM_UPDATE = "platform.tenant.update"
 PLATFORM_STATUS = "platform.tenant.status"
 PLATFORM_TENANT_MEMBER_READ = "platform.tenant.member.read"
+PLATFORM_OVERVIEW_READ = "platform.overview.read"
+TENANT_WORKSPACE_READ = "tenant.workspace.read"
+TENANT_OVERVIEW_READ = "tenant.overview.read"
+TENANT_ORGANIZATION_READ = "tenant.organization.read"
+TENANT_ORGANIZATION_CREATE = "tenant.organization.create"
+TENANT_ORGANIZATION_MANAGE = "tenant.organization.manage"
+TENANT_STORE_READ = "tenant.store.read"
+TENANT_STORE_MANAGE = "tenant.store.manage"
+TENANT_DEPARTMENT_READ = "tenant.department.read"
+TENANT_DEPARTMENT_MANAGE = "tenant.department.manage"
+TENANT_MEMBER_CREATE = "tenant.member.create"
+TENANT_MEMBER_UPDATE = "tenant.member.update"
+TENANT_MEMBER_STATUS = "tenant.member.status"
+TENANT_MEMBER_SCOPE = "tenant.member.scope"
+TENANT_MEMBER_INVITATION = "tenant.member.invitation"
 TENANT_MEMBER_READ = "tenant.member.read"
 TENANT_ADMIN_ACTIONS = (
     TENANT_MEMBER_READ,
@@ -19,6 +34,20 @@ TENANT_ADMIN_ACTIONS = (
     "tenant.role.read",
     "tenant.role.manage",
     "tenant.invitation.issue",
+    TENANT_WORKSPACE_READ,
+    TENANT_OVERVIEW_READ,
+    TENANT_ORGANIZATION_READ,
+    TENANT_ORGANIZATION_CREATE,
+    TENANT_ORGANIZATION_MANAGE,
+    TENANT_STORE_READ,
+    TENANT_STORE_MANAGE,
+    TENANT_DEPARTMENT_READ,
+    TENANT_DEPARTMENT_MANAGE,
+    TENANT_MEMBER_CREATE,
+    TENANT_MEMBER_UPDATE,
+    TENANT_MEMBER_STATUS,
+    TENANT_MEMBER_SCOPE,
+    TENANT_MEMBER_INVITATION,
 )
 
 TENANT_TRANSITIONS: dict[str, frozenset[str]] = {

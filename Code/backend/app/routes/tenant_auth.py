@@ -1,0 +1,106 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Cookie, Depends, Request, Response
+
+from app.models.access import (
+    InvitationActivateRequest,
+    InvitationVerifyRequest,
+    InvitationVerifyResponse,
+    TenantAccessResponse,
+    TenantLoginRequest,
+    TenantSessionsResponse,
+)
+from app.models.auth import LogoutRequest, RevokeRequest
+from app.routes.access_common import AccessRoute
+from app.services.access import SESSION_LIFETIME
+from app.services.tenant_auth import TenantAuthService
+
+
+COOKIE = "huamei_tenant_session"
+SessionToken = Annotated[str | None, Cookie(alias=COOKIE)]
+
+
+def get_service(request: Request) -> TenantAuthService:
+    service = request.app.state.tenant_auth_service
+    if service is None:
+        from app.services.access import AccessError
+        raise AccessError(503, "SERVICE_UNAVAILABLE", "租户认证服务暂不可用")
+    return service
+
+
+Service = Annotated[TenantAuthService, Depends(get_service)]
+router = APIRouter(prefix="/tenant/auth", route_class=AccessRoute, tags=["租户认证"])
+
+
+@router.post("/login")
+def login(
+    data: TenantLoginRequest, request: Request, response: Response, service: Service,
+) -> TenantAccessResponse:
+    result, token = service.login(data, request.headers.get("user-agent"), request.state.request_id)
+    _set_cookie(request, response, token)
+    return result
+
+
+@router.get("/me")
+def me(service: Service, token: SessionToken = None) -> TenantAccessResponse:
+    return service.me(token)
+
+
+@router.get("/sessions")
+def sessions(service: Service, token: SessionToken = None) -> TenantSessionsResponse:
+    return service.sessions(token)
+
+
+@router.post("/sessions/{session_id}/revoke", status_code=204)
+def revoke(
+    session_id: UUID, data: RevokeRequest, request: Request, response: Response,
+    service: Service, token: SessionToken = None,
+) -> Response:
+    if service.revoke(token, str(session_id), data.reason, request.state.request_id):
+        _clear_cookie(request, response)
+    response.status_code = 204
+    return response
+
+
+@router.post("/logout", status_code=204)
+def logout(
+    data: LogoutRequest, request: Request, response: Response,
+    service: Service, token: SessionToken = None,
+) -> Response:
+    service.logout(token, request.state.request_id)
+    _clear_cookie(request, response)
+    response.status_code = 204
+    return response
+
+
+@router.post("/invitations/verify")
+def verify_invitation(
+    data: InvitationVerifyRequest, request: Request, service: Service,
+) -> InvitationVerifyResponse:
+    return service.verify_invitation(data, request.state.request_id)
+
+
+@router.post("/invitations/activate")
+def activate_invitation(
+    data: InvitationActivateRequest, request: Request, response: Response, service: Service,
+) -> TenantAccessResponse:
+    result, token = service.activate(
+        data, request.headers.get("user-agent"), request.state.request_id,
+    )
+    _set_cookie(request, response, token)
+    return result
+
+
+def _set_cookie(request: Request, response: Response, token: str) -> None:
+    response.set_cookie(
+        COOKIE, token, max_age=int(SESSION_LIFETIME.total_seconds()),
+        secure=request.app.state.settings.auth_cookie_secure, httponly=True, samesite="strict",
+    )
+
+
+def _clear_cookie(request: Request, response: Response) -> None:
+    response.delete_cookie(
+        COOKIE, secure=request.app.state.settings.auth_cookie_secure,
+        httponly=True, samesite="strict",
+    )

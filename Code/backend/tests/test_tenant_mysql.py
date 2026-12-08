@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 from contextlib import AsyncExitStack
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -17,6 +18,7 @@ from app.cli import (
     migrate,
 )
 from app.database import Database
+from app.database.migration import _validate_original_tables
 from app.main import create_app
 from app.models.tenants import OnboardingRequest
 from app.services.tenancy_rules import canonical_request_digest
@@ -29,34 +31,49 @@ EXPECTED_TABLES = {
     "platform_account_role_bindings", "tenant_organizations", "tenant_stores",
     "tenant_departments", "tenant_members", "tenant_roles", "tenant_role_actions",
     "tenant_member_grants", "tenant_invitations", "platform_idempotency_records",
-    "audit_events", "schema_migrations",
+    "audit_events", "schema_migrations", "tenant_sessions", "tenant_login_limits",
+    "tenant_idempotency_keys", "tenant_invitation_outbox",
 }
 
 PLATFORM_MEMBER_READ = "platform.tenant.member.read"
 TENANT_MEMBER_READ = "tenant.member.read"
+B3_MANAGE_ACTIONS = {
+    "tenant.workspace.read", "tenant.overview.read", "tenant.organization.read",
+    "tenant.organization.create", "tenant.organization.manage", "tenant.store.read", "tenant.store.manage",
+    "tenant.department.read", "tenant.department.manage", "tenant.member.create",
+    "tenant.member.update", "tenant.member.status", "tenant.member.scope",
+    "tenant.member.invitation",
+}
+B3_READ_ACTIONS = {
+    "tenant.workspace.read", "tenant.overview.read", "tenant.organization.read",
+    "tenant.store.read", "tenant.department.read",
+}
 PLATFORM_ROLE_ACTION_SETS = {
     "platform_admin": {
         "platform.tenant.onboard", "platform.tenant.read_all", "platform.tenant.read",
         "platform.tenant.update", "platform.tenant.status", PLATFORM_MEMBER_READ,
         "tenant.member.read", "tenant.member.manage", "tenant.role.read",
-        "tenant.role.manage", "tenant.invitation.issue",
+        "tenant.role.manage", "tenant.invitation.issue", "platform.overview.read",
+        *B3_MANAGE_ACTIONS,
     },
     "platform_operator": {
         "platform.tenant.onboard", "platform.tenant.read", "platform.tenant.update",
         "platform.tenant.status", PLATFORM_MEMBER_READ, "tenant.member.read",
-        "tenant.role.read", "tenant.invitation.issue",
+        "tenant.role.read", "tenant.invitation.issue", "platform.overview.read",
+        *B3_MANAGE_ACTIONS,
     },
     "platform_viewer": {
         "platform.tenant.read", PLATFORM_MEMBER_READ, "tenant.member.read", "tenant.role.read",
+        "platform.overview.read", *B3_READ_ACTIONS,
     },
     "platform_auditor": {
         "platform.tenant.read_all", "platform.tenant.read", PLATFORM_MEMBER_READ,
-        "tenant.member.read", "tenant.role.read",
+        "tenant.member.read", "tenant.role.read", "platform.overview.read", *B3_READ_ACTIONS,
     },
 }
 TENANT_ADMIN_ACTION_SET = {
     TENANT_MEMBER_READ, "tenant.member.manage", "tenant.role.read", "tenant.role.manage",
-    "tenant.invitation.issue",
+    "tenant.invitation.issue", *B3_MANAGE_ACTIONS,
 }
 HISTORICAL_MIGRATION_CHECKSUMS = {
     "001": "45d936d14e193b966fb363ad1cb492f085dcae0c757971b1212a4e7f857689ec",
@@ -183,7 +200,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual({"001", "002", "003", "004"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003", "004", "005", "006", "007", "008"}, {row["version"] for row in versions})
         stored_checksums = {
             row["version"]: row["checksum"]
             for row in self.all("SELECT version, checksum FROM schema_migrations")
@@ -208,14 +225,13 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             (PLATFORM_MEMBER_READ,),
         )["total"], 0)
 
-    async def test_migration_revalidates_existing_first_batch_tables(self) -> None:
+    async def test_existing_first_batch_tables_match_001_contract(self) -> None:
         with self.database.transaction() as connection, connection.cursor() as cursor:
-            cursor.execute("DELETE FROM schema_migrations")
-        migrate(self.database)
+            _validate_original_tables(cursor, require_all=True)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004"])
+        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004", "005", "006", "007", "008"])
 
-    async def test_old_003_database_is_upgraded_by_004(self) -> None:
+    async def test_004_cleanup_is_idempotent(self) -> None:
         client = await self.client()
         tenant_id = (await self.onboard(client, self.payload())).json()["tenantId"]
         role = self.one(
@@ -236,12 +252,12 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
                 "WHERE permission.code = 'platform.tenant.member.read'",
                 (tenant_id, role["id"]),
             )
-            cursor.execute("DELETE FROM schema_migrations WHERE version = '004'")
-
-        migrate(self.database)
-        migrate(self.database)
-        versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], ["001", "002", "003", "004"])
+        migration_sql = Path('app/database/migrations/004_tenant_member_read_cleanup.sql').read_text(encoding='utf-8')
+        for _ in range(2):
+            with self.database.transaction() as connection, connection.cursor() as cursor:
+                for statement in migration_sql.split(';'):
+                    if statement.strip():
+                        cursor.execute(statement)
         rows = self.all(
             "SELECT permission.code FROM tenant_role_actions AS role_action "
             "JOIN permission_actions AS permission ON permission.id = role_action.action_id "

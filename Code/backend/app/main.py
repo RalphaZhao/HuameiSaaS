@@ -4,8 +4,20 @@ from app.config import Settings
 from app.database import Database
 from app.routes.auth import router as auth_router
 from app.routes.health import router as health_router
-from app.routes.tenants import router as tenant_router
+from app.routes.member_access import (
+    platform_tenant_router as platform_member_router, tenant_router as tenant_member_router,
+)
+from app.routes.organization_access import (
+    platform_access_router, platform_tenant_router, tenant_router,
+)
+from app.routes.tenant_auth import router as tenant_auth_router
+from app.routes.tenants import router as platform_tenant_upstream_router
 from app.services.auth import AuthService
+from app.services.departments import DepartmentService
+from app.services.members import MemberService
+from app.services.organizations import OrganizationService
+from app.services.tenant_auth import TenantAuthService
+from app.services.workspaces import WorkspaceService
 from app.services.tenants import TenantService
 
 
@@ -16,9 +28,20 @@ def create_app() -> FastAPI:
     database = Database(settings.mysql_url.get_secret_value()) if settings.mysql_url else None
     app.state.auth_service = AuthService(database) if database else None
     app.state.tenant_service = TenantService(database) if database else None
+    app.state.tenant_auth_service = TenantAuthService(database) if database else None
+    app.state.workspace_service = WorkspaceService(database) if database else None
+    app.state.organization_service = OrganizationService(database) if database else None
+    app.state.department_service = DepartmentService(database) if database else None
+    app.state.member_service = MemberService(database, settings) if database else None
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(platform_tenant_upstream_router)
+    app.include_router(tenant_auth_router)
     app.include_router(tenant_router)
+    app.include_router(tenant_member_router)
+    app.include_router(platform_access_router)
+    app.include_router(platform_tenant_router)
+    app.include_router(platform_member_router)
     return app
 
 

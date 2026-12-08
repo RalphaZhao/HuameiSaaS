@@ -5,8 +5,13 @@ from uuid import uuid4
 
 from app.database import Database
 from app.database.permissions import PermissionRepository
+from app.database.tenant_auth import TenantAuthRepository
+from app.database.tenant_operations import TenantOperationsRepository
 from app.database.tenants import TenantRepository
-from app.services.tenancy_rules import normalize_code, normalize_username
+from app.config import Settings
+from app.services.access import INVITATION_LIFETIME, now_utc
+from app.services.invitation_outbox import InvitationOutboxService
+from app.services.tenancy_rules import normalize_code, normalize_username, normalize_identifier
 
 
 class TenantControlService:
@@ -45,13 +50,68 @@ class TenantControlService:
                 "bindingId": binding["binding_id"],
             }
 
+    def export_invitation_token(self, settings: Settings, invitation_id: str) -> str:
+        return InvitationOutboxService(self._database, settings).export_token(invitation_id)
+
+    def assign_tenant_admin_scope(
+        self, tenant_code: str, username: str, request_id: str | None = None,
+    ) -> dict:
+        now = now_utc()
+        request_id = request_id or str(uuid4())
+        with self._database.transaction() as connection:
+            tenant = TenantRepository(connection).find_tenant_by_normalized_code(
+                normalize_identifier(tenant_code),
+            )
+            if tenant is None:
+                raise ValueError("租户不存在")
+            repository = TenantOperationsRepository(connection)
+            member = repository.find_member_by_username(
+                tenant["id"], normalize_username(username), for_update=True,
+            )
+            if member is None:
+                raise ValueError("成员不存在")
+            grants = repository.active_admin_grants(tenant["id"], member["id"], now)
+            if not grants:
+                raise ValueError("成员没有有效的 tenant_admin 授权")
+            role_id = str(grants[0]["role_id"])
+            valid_from = min(grant["valid_from"] for grant in grants)
+            valid_until = max(grant["valid_until"] for grant in grants)
+            created = repository.insert_tenant_scope_grant(
+                str(uuid4()), tenant["id"], member["id"], role_id,
+                valid_from, valid_until, now,
+            )
+            TenantAuthRepository(connection).audit(
+                request_id, "system", None, None, tenant["id"],
+                "tenant.member.scope.backfill", "tenant_member", member["id"],
+                "success" if created else "noop", now,
+                reason="ASSIGN_TENANT_ADMIN_SCOPE",
+            )
+            return {
+                "tenantId": tenant["id"],
+                "memberId": member["id"],
+                "tenantScopeAdded": created,
+                "requestId": request_id,
+            }
+
+    def retry_invitation_delivery(
+        self, settings: Settings, invitation_id: str, request_id: str,
+    ) -> bool:
+        with self._database.transaction() as connection:
+            tenant_id = TenantOperationsRepository(connection).invitation_tenant_id(invitation_id)
+        if tenant_id is None:
+            raise ValueError("邀请不存在")
+        delivered_at = InvitationOutboxService(self._database, settings).attempt(
+            tenant_id, invitation_id, request_id, respect_backoff=True,
+        )
+        return delivered_at is not None
+
     def issue_invitation(
         self, invitation_id: str, delivery_note: str | None = None,
     ) -> tuple[dict, str]:
         now = datetime.now(UTC).replace(tzinfo=None)
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).digest()
-        expires_at = now + timedelta(hours=24)
+        expires_at = now + INVITATION_LIFETIME
         with self._database.transaction() as connection:
             repository = TenantRepository(connection)
             invitation = repository.lock_invitation(invitation_id)

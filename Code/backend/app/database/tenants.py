@@ -128,8 +128,9 @@ class TenantRepository:
     ) -> None:
         self._write(
             "INSERT INTO tenant_members "
-            "(id, tenant_id, username, display_name, contact, status, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'invited', %s, %s)",
+            "(id, tenant_id, username, display_name, contact, status, is_initial_admin, version, "
+            "created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, 'invited', TRUE, 1, %s, %s)",
             (member_id, tenant_id, username, display_name, contact, now, now),
         )
 
@@ -155,11 +156,10 @@ class TenantRepository:
     ) -> None:
         self._write(
             "INSERT INTO tenant_member_grants "
-            "(id, tenant_id, member_id, role_id, scope_organization_id, status, valid_from, "
-            "valid_until, granted_by, created_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, %s, %s)",
-            (grant_id, tenant_id, member_id, role_id, organization_id, now, valid_until,
-             granted_by, now),
+            "(id, tenant_id, member_id, role_id, scope_type, scope_organization_id, status, "
+            "valid_from, valid_until, granted_by, created_at) "
+            "VALUES (%s, %s, %s, %s, 'tenant', NULL, 'active', %s, %s, %s, %s)",
+            (grant_id, tenant_id, member_id, role_id, now, valid_until, granted_by, now),
         )
 
     def create_invitation(
@@ -227,6 +227,24 @@ class TenantRepository:
             parameters,
         )
         return rows, int(total_row["total"] if total_row else 0)
+
+    def platform_overview(self, account_id: str, now: datetime) -> dict:
+        row = self._one(
+            "SELECT COUNT(*) AS tenants, "
+            "COALESCE(SUM(t.status = 'trial'), 0) AS trial_tenants, "
+            "COALESCE(SUM(t.status = 'active'), 0) AS active_tenants, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_organizations AS organization "
+            "WHERE organization.tenant_id = t.id AND organization.status = 'active')), 0) AS organizations, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_stores AS store_row "
+            "WHERE store_row.tenant_id = t.id AND store_row.status = 'active')), 0) AS stores, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_departments AS department "
+            "WHERE department.tenant_id = t.id AND department.status = 'active')), 0) AS departments, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_members AS member "
+            "WHERE member.tenant_id = t.id AND member.status = 'active')), 0) AS members "
+            f"FROM tenants AS t WHERE {_VISIBLE_TENANT}",
+            {"account_id": account_id, "now": now},
+        )
+        return row
 
     def list_organizations(self, tenant_id: str) -> list[dict]:
         return self._all(
@@ -301,8 +319,9 @@ class TenantRepository:
     ) -> None:
         self._write(
             "UPDATE tenant_invitations SET token_hash = %s, status = 'pending', issued_at = %s, "
-            "expires_at = %s, delivery_note = %s WHERE id = %s",
-            (token_hash, now, expires_at, delivery_note, invitation_id),
+            "expires_at = %s, delivered_at = %s, delivery_provider = 'controlled-cli', "
+            "delivery_note = %s WHERE id = %s",
+            (token_hash, now, expires_at, now, delivery_note, invitation_id),
         )
 
     def _one(self, sql: str, parameters: dict | tuple) -> dict | None:

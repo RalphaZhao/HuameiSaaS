@@ -65,6 +65,45 @@ POST  /platform/tenants/{id}/status
 .\.venv\Scripts\python.exe -m app.cli issue-tenant-invitation --invitation-id 邀请UUID --note "交付渠道说明"
 ```
 
+## 租户认证、工作区与组织成员
+
+第三批新增租户独立 Cookie `huamei_tenant_session`，与平台 Cookie 隔离。租户登录、会话空闲 30 分钟、绝对 8 小时、15 分钟 5 次失败限流均独立计算。邀请令牌只保存 SHA-256 摘要，有效期 72 小时。明文令牌使用 `HUAMEI_INVITATION_OUTBOX_KEY` 派生的 Fernet 密钥加密存入 `tenant_invitation_outbox`，业务提交后使用 processing 租约尝试受控投递，避免并发重复发送；失败保持可重试状态，HTTP 永不返回 token。受控人员可使用 `retry-invitation-outbox` 重试，或在受控终端使用 `export-invitation-token` 临时导出。 `/health` 的 `invitationDeliveryReady` 字段显式反映控制渠道与 outbox 密钥配置状态。
+
+```text
+POST /tenant/auth/login
+GET  /tenant/auth/me
+GET  /tenant/auth/sessions
+POST /tenant/auth/sessions/{id}/revoke
+POST /tenant/auth/logout
+POST /tenant/auth/invitations/verify
+POST /tenant/auth/invitations/activate
+```
+
+租户和平台入口共享工作区、总览、组织、门店、部门和成员服务：
+
+```text
+GET  /tenant/workspace
+GET  /tenant/overview
+GET  /platform/overview
+GET  /platform/tenants/{tenantId}/workspace
+
+GET|POST|PATCH /tenant/organizations|stores|departments
+POST          /tenant/organizations|stores|departments/{id}/status
+GET|POST|PATCH /platform/tenants/{tenantId}/organizations|stores|departments
+POST          /platform/tenants/{tenantId}/organizations|stores|departments/{id}/status
+
+GET|POST|PATCH /tenant/members
+GET|PATCH      /tenant/members/{id}
+POST           /tenant/members/{id}/invitations
+POST           /tenant/members/{id}/status
+PUT            /tenant/members/{id}/scope
+GET|POST|PATCH /platform/tenants/{tenantId}/members
+POST           /platform/tenants/{tenantId}/members/{id}/invitations
+POST           /platform/tenants/{tenantId}/members/{id}/status
+PUT            /platform/tenants/{tenantId}/members/{id}/scope
+```
+
+组织与成员写作均执行动作权限和可见范围双重校验、版本冲突校验、父子链校验及成功事务内审计。具备 `tenant.organization.create` 且持有 `scope_type=tenant` 有效授权的租户管理员可创建本租户机构；门店或部门窄范围授权只能查看父对象，不能创建机构、修改父对象或扩大授权。 旧库可由 007 迁移为符合条件的首位管理员补齐租户级范围，也可通过 `assign-tenant-admin-scope --tenant-code --username` 受控补授。成员创建使用租户幂等键，邀请由受控 provider 投递且响应不含令牌。停用成员会立即撤销其租户会话；停用或缩小最后一位 `tenant_admin` 返回 `LAST_ADMIN_PROTECTED`；成员授权不能扩大操作者自身的动作或数据范围。
 ## 测试
 
 集成测试会在目标库创建表、账号、租户及审计记录。请使用专用测试库，将其连接地址通过 `HUAMEI_TEST_MYSQL_URL` 注入后运行：
@@ -74,4 +113,4 @@ $env:HUAMEI_TEST_MYSQL_URL = "mysql://测试用户:测试密码@127.0.0.1:3306/�
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖迁移重跑、首批库兼容校验、两账号两租户隔离、成员资料读取隔离、幂等重放与并发、版本冲突、状态矩阵、成功及失败业务审计和邀请摘要。
+未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖 001-007 迁移与重跑、双 Cookie、租户登录限流、邀请摘要与并发重放、过期和撤销、两租户与两机构隔离、组织父子链、effectiveStatus、成员幂等、版本冲突、最后管理员保护、范围扩张防护、成员停用撤会话及成功/失败审计。
