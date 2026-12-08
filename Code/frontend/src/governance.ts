@@ -16,7 +16,9 @@ export interface RoleSummary {
 }
 
 export interface PlatformRoleBinding {
+  id: string | null
   role: RoleSummary
+  tenantId: string | null
   scopeType: ScopeType
   organizationId: string | null
   storeId: string | null
@@ -31,6 +33,7 @@ export interface PlatformAccount extends Account {
   version: number
   lastAdmin: boolean
   roles: PlatformRoleBinding[]
+  bindings: PlatformRoleBinding[]
   createdAt: string
   lastLoginAt: string | null
 }
@@ -62,15 +65,18 @@ export interface AccountCreateInput {
   username: string
   displayName: string
   contact: string
+  initialPassword: string
   roleIds: string[]
 }
 
 export interface AccountRoleBindingInput {
   roleId: string
+  tenantId: string | null
   scopeType: ScopeType
   organizationId: string | null
   storeId: string | null
   departmentId: string | null
+  status: 'active' | 'revoked'
 }
 
 export const accountApi = {
@@ -83,13 +89,14 @@ export const accountApi = {
   },
   detail: (id: string, signal?: AbortSignal) =>
     apiRequest<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), { signal }),
-  create: (input: AccountCreateInput) => write<PlatformAccount>('/platform/accounts', 'POST', input),
-  update: (id: string, displayName: string, contact: string, version: number) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), 'PATCH', { displayName, contact, version }),
-  changeStatus: (id: string, version: number, status: PlatformAccountStatus, reason: string) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }),
-  bindRoles: (id: string, version: number, bindings: AccountRoleBindingInput[], reason: string) =>
-    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/roles', 'PUT', { version, bindings, reason }),
+  create: (input: AccountCreateInput, idempotencyKey: string) =>
+    write<PlatformAccount>('/platform/accounts', 'POST', input, idempotencyKey),
+  update: (id: string, displayName: string, contact: string, version: number, idempotencyKey: string) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id), 'PATCH', { displayName, contact, version }, idempotencyKey),
+  changeStatus: (id: string, version: number, status: PlatformAccountStatus, reason: string, idempotencyKey: string) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }, idempotencyKey),
+  bindRoles: (id: string, version: number, bindings: AccountRoleBindingInput[], reason: string, idempotencyKey: string) =>
+    write<PlatformAccount>('/platform/accounts/' + encodeURIComponent(id) + '/role-bindings', 'PUT', { version, bindings, reason }, idempotencyKey),
 }
 
 export interface PermissionAction {
@@ -151,6 +158,29 @@ export interface RolePreview {
   addedHighRiskActions: PermissionAction[]
 }
 
+export interface RoleVersion {
+  roleId: string
+  version: number
+  surface: RoleSurface
+  code: string
+  name: string
+  description: string
+  status: RoleStatus
+  actionCodes: string[]
+  createdAt: string
+}
+
+export interface RoleMember {
+  id: string
+  memberId: string | null
+  accountId: string | null
+  subjectType: 'platform_account' | 'tenant_member'
+  username: string
+  displayName: string
+  status: string
+  authEpoch: number
+  roleVersion: number
+}
 export interface RoleWriteInput {
   code: string
   name: string
@@ -167,17 +197,20 @@ export interface RoleOptionContext {
   tenantId?: string
 }
 
+export interface RoleOptionContext {
+  kind: 'tenant' | 'platform'
+  tenantId?: string
+}
+
 export const roleApi = {
-  options: (context: RoleOptionContext, signal?: AbortSignal) => {
-    const params = new URLSearchParams({ status: 'active', page: '1', pageSize: '100' })
-    if (context.kind === 'tenant') return apiRequest<RoleList>('/tenant/roles?' + params.toString(), { signal })
-    params.set('surface', 'tenant_custom')
-    if (context.tenantId) params.set('tenantId', context.tenantId)
-    return apiRequest<RoleList>('/platform/roles?' + params.toString(), { signal })
+  actions: (surface: 'platform' | 'tenant', signal?: AbortSignal) =>
+    apiRequest<{ items: PermissionAction[] }>(`/access/actions?surface=${surface}`, { signal }),
+
+  actionsFor: (context: RoleOptionContext, surface: 'platform' | 'tenant', signal?: AbortSignal) => {
+    void context
+    return roleApi.actions(surface, signal)
   },
-  actions: (signal?: AbortSignal) => apiRequest<{ items: PermissionAction[] }>('/platform/actions', { signal }),
-  actionsFor: (context: RoleOptionContext, signal?: AbortSignal) => apiRequest<{ items: PermissionAction[] }>(
-    context.kind === 'tenant' ? '/tenant/actions' : '/platform/actions', { signal }),
+
   list: (filters: RoleFilters, signal?: AbortSignal) => {
     const params = new URLSearchParams({
       surface: filters.surface, page: String(filters.page), pageSize: String(filters.pageSize),
@@ -185,21 +218,39 @@ export const roleApi = {
     if (filters.q) params.set('q', filters.q)
     if (filters.status) params.set('status', filters.status)
     if (filters.tenantId) params.set('tenantId', filters.tenantId)
-    return apiRequest<RoleList>('/platform/roles?' + params.toString(), { signal })
+    return apiRequest<RoleList>('/access/roles?' + params.toString(), { signal })
   },
+
+  options: (context: RoleOptionContext, signal?: AbortSignal) => {
+    const surface = context.kind === 'tenant' ? 'tenant_custom' : 'tenant_custom'
+    const params = new URLSearchParams({ surface, status: 'active', page: '1', pageSize: '100' })
+    if (context.tenantId) params.set('tenantId', context.tenantId)
+    return apiRequest<RoleList>('/access/roles?' + params.toString(), { signal })
+  },
+
   detail: (id: string, signal?: AbortSignal) =>
-    apiRequest<Role>('/platform/roles/' + encodeURIComponent(id), { signal }),
-  preview: (id: string | null, input: Omit<RoleWriteInput, 'previewToken'>) =>
-    apiRequest<RolePreview>('/platform/roles/' + (id ? encodeURIComponent(id) : 'new') + '/preview', {
+    apiRequest<Role>('/access/roles/' + encodeURIComponent(id), { signal }),
+
+  preview: (input: Omit<RoleWriteInput, 'previewToken'> & { roleId: string | null }) =>
+    apiRequest<RolePreview>('/access/roles/revision-preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }),
-  create: (input: RoleWriteInput) => write<Role>('/platform/roles', 'POST', input),
-  update: (id: string, input: RoleWriteInput) =>
-    write<Role>('/platform/roles/' + encodeURIComponent(id), 'PATCH', input),
-  changeStatus: (id: string, version: number, status: RoleStatus, reason: string) =>
-    write<Role>('/platform/roles/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }),
-}
 
+  create: (input: RoleWriteInput, idempotencyKey: string) =>
+    write<Role>('/access/roles', 'POST', input, idempotencyKey),
+
+  update: (id: string, input: RoleWriteInput, idempotencyKey: string) =>
+    write<Role>('/access/roles/' + encodeURIComponent(id), 'PUT', input, idempotencyKey),
+
+  changeStatus: (id: string, version: number, status: RoleStatus, reason: string, idempotencyKey: string) =>
+    write<Role>('/access/roles/' + encodeURIComponent(id) + '/status', 'POST', { version, status, reason }, idempotencyKey),
+
+  members: (id: string, signal?: AbortSignal) =>
+    apiRequest<{ items: RoleMember[] }>('/access/roles/' + encodeURIComponent(id) + '/members', { signal }),
+
+  versions: (id: string, signal?: AbortSignal) =>
+    apiRequest<{ items: RoleVersion[] }>('/access/roles/' + encodeURIComponent(id) + '/versions', { signal }),
+}
 export interface GrantScope {
   scopeType: ScopeType
   organizationId: string | null
@@ -254,6 +305,7 @@ export interface EffectivePermissionCheckInput extends GrantScope {
 export interface EffectivePermissionCheck {
   allowed: boolean
   reasons: string[]
+  deniedReasons: string[]
   roleVersions: { roleId: string; roleName: string; version: number }[]
   authEpoch: number
   scopeChain: { valid: boolean; message: string }
@@ -272,22 +324,20 @@ function grantBase(scope: GovernanceScope, memberId: string): string {
 export const grantApi = {
   list: (scope: GovernanceScope, memberId: string, signal?: AbortSignal) =>
     apiRequest<GrantBundle>(grantBase(scope, memberId), { signal }),
-  append: (scope: GovernanceScope, memberId: string, grantRevision: number, draft: GrantDraft) =>
-    write<GrantBundle>(grantBase(scope, memberId), 'POST', { grantRevision, ...draft }),
-  replace: (scope: GovernanceScope, memberId: string, grantRevision: number, basis: string, grants: GrantDraft[]) =>
-    write<GrantBundle>(grantBase(scope, memberId), 'PUT', { grantRevision, basis, grants }),
-  revokeOne: (scope: GovernanceScope, memberId: string, grantId: string, grantRevision: number, reason: string) =>
-    write<GrantBundle>(grantBase(scope, memberId) + '/' + encodeURIComponent(grantId), 'DELETE', { grantRevision, reason }),
-  revokeAll: (scope: GovernanceScope, memberId: string, grantRevision: number, reason: string) =>
-    write<GrantBundle>(grantBase(scope, memberId), 'DELETE', { grantRevision, reason }),
+  append: (scope: GovernanceScope, memberId: string, grantRevision: number, draft: GrantDraft, idempotencyKey: string) =>
+    write<GrantBundle>(grantBase(scope, memberId), 'POST', { grantRevision, ...draft }, idempotencyKey),
+  replace: (scope: GovernanceScope, memberId: string, grantRevision: number, basis: string, grants: GrantDraft[], idempotencyKey: string) =>
+    write<GrantBundle>(grantBase(scope, memberId), 'PUT', { grantRevision, basis, grants }, idempotencyKey),
+  revokeOne: (scope: GovernanceScope, memberId: string, grantId: string, grantRevision: number, reason: string, idempotencyKey: string) =>
+    write<GrantBundle>(grantBase(scope, memberId) + '/' + encodeURIComponent(grantId), 'DELETE', { grantRevision, reason }, idempotencyKey),
+  revokeAll: (scope: GovernanceScope, memberId: string, grantRevision: number, reason: string, idempotencyKey: string) =>
+    write<GrantBundle>(grantBase(scope, memberId), 'DELETE', { grantRevision, reason }, idempotencyKey),
   effectivePermission: (scope: GovernanceScope, input: EffectivePermissionCheckInput) =>
     write<EffectivePermissionCheck>(governanceBase(scope) + '/effective-permissions/check', 'POST', input),
 }
 
-function write<T>(path: string, method: string, body: object): Promise<T> {
-  return apiRequest<T>(path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+function write<T>(path: string, method: string, body: object, idempotencyKey?: string): Promise<T> {
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey)
+  return apiRequest<T>(path, { method, headers, body: JSON.stringify(body) })
 }
