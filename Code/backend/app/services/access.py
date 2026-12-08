@@ -1,3 +1,5 @@
+import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +28,7 @@ SESSION_LIFETIME = timedelta(hours=8)
 LOGIN_WINDOW = timedelta(minutes=15)
 LOGIN_LIMIT = 5
 INVITATION_LIFETIME = timedelta(hours=72)
+logger = logging.getLogger(__name__)
 
 
 class AccessError(Exception):
@@ -48,6 +51,7 @@ class ActorContext:
     unrestricted: bool = False
     username: str = ""
     display_name: str = ""
+    session_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,10 +113,49 @@ def scope_allows_organization(context: AccessContext | ActorContext, organizatio
     return context.unrestricted or any(str(scope.organization_id) == organization_id for scope in context.scopes)
 
 
+def scope_allows_tenant_global(context: AccessContext | ActorContext) -> bool:
+    return context.unrestricted
+
+
+def scope_allows_organization_manage(context: AccessContext | ActorContext, organization_id: str) -> bool:
+    return context.unrestricted or any(
+        str(scope.organization_id) == organization_id
+        and scope.store_id is None and scope.department_id is None
+        for scope in context.scopes
+    )
+
+
 def scope_allows_store(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
     return context.unrestricted or any(
         str(scope.organization_id) == organization_id
         and (scope.store_id is None or str(scope.store_id) == store_id)
+        for scope in context.scopes
+    )
+
+
+def scope_allows_store_manage(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
+    return context.unrestricted or any(
+        str(scope.organization_id) == organization_id
+        and scope.department_id is None
+        and (scope.store_id is None or str(scope.store_id) == store_id)
+        for scope in context.scopes
+    )
+
+
+def scope_allows_department_manage(
+    context: AccessContext | ActorContext, organization_id: str, store_id: str | None, department_id: str,
+) -> bool:
+    if not store_id:
+        return scope_allows_organization_manage(context, organization_id)
+    return context.unrestricted or any(
+        str(scope.organization_id) == organization_id
+        and (
+            (scope.store_id is None and scope.department_id is None)
+            or (
+                scope.store_id is not None and str(scope.store_id) == store_id
+                and (scope.department_id is None or str(scope.department_id) == department_id)
+            )
+        )
         for scope in context.scopes
     )
 
@@ -140,7 +183,21 @@ def record_failure(
                 actor_member_id, actor_account_id, tenant_id, action, target_type, target_id,
                 outcome, now_utc(), reason=reason[:500],
             )
-    except Exception:
+    except Exception as audit_error:
+        logger.warning(
+            "failure_audit_write_failed %s",
+            json.dumps({
+                "event": "failure_audit_write_failed",
+                "requestId": request_id,
+                "action": action,
+                "targetType": target_type,
+                "outcome": outcome,
+                "reasonCode": reason.split(":", 1)[0][:64],
+                "actorType": "tenant" if actor_member_id else ("platform" if actor_account_id else "system"),
+                "tenantPresent": tenant_id is not None,
+                "errorType": type(audit_error).__name__,
+            }, ensure_ascii=False, separators=(",", ":")),
+        )
         return
 
 

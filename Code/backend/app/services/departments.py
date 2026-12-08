@@ -10,7 +10,7 @@ from app.models.access import (
 )
 from app.services.access import (
     AccessError, ActorContext, audit_success, now_utc, record_failure, require_action,
-    scope_allows_department, scope_allows_organization,
+    scope_allows_department, scope_allows_department_manage, scope_allows_organization,
 )
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
 from app.services.tenancy_rules import TENANT_DEPARTMENT_MANAGE, TENANT_DEPARTMENT_READ, normalize_code
@@ -61,10 +61,12 @@ class DepartmentService:
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 require_action(actor, TENANT_DEPARTMENT_MANAGE)
                 repository = TenantOperationsRepository(connection)
+                target_store_id = str(data.store_id) if data.store_id else None
                 if not repository.scope_chain_valid(
-                    tenant_id, str(data.organization_id),
-                    str(data.store_id) if data.store_id else None, None,
-                ) or not scope_allows_organization(actor, str(data.organization_id)):
+                    tenant_id, str(data.organization_id), target_store_id, None,
+                ) or not scope_allows_department_manage(
+                    actor, str(data.organization_id), target_store_id, "",
+                ):
                     raise _not_found()
                 department_id = str(uuid4())
                 code = normalize_code(data.code)
@@ -116,14 +118,16 @@ class DepartmentService:
                 require_action(actor, TENANT_DEPARTMENT_MANAGE)
                 repository = TenantOperationsRepository(connection)
                 row = repository.find_department(tenant_id, department_id, for_update=True)
-                if row is None or not scope_allows_department(
+                if row is None or not scope_allows_department_manage(
                     actor, row["organization_id"], row["store_id"], department_id,
                 ):
                     raise _not_found()
+                target_store_id = str(data.store_id) if data.store_id else None
                 if not repository.scope_chain_valid(
-                    tenant_id, str(data.organization_id),
-                    str(data.store_id) if data.store_id else None, None,
-                ) or not scope_allows_organization(actor, str(data.organization_id)):
+                    tenant_id, str(data.organization_id), target_store_id, department_id,
+                ) or not scope_allows_department_manage(
+                    actor, str(data.organization_id), target_store_id, department_id,
+                ):
                     raise _not_found()
                 before = _department_data(row, connection, tenant_id)
                 if row["version"] != data.version:
@@ -205,7 +209,7 @@ class DepartmentService:
                     raise _not_found()
                 if kind == "store" and not scope_allows_store(actor, row["organization_id"], entity_id):
                     raise _not_found()
-                if kind == "department" and not scope_allows_department(
+                if kind == "department" and not scope_allows_department_manage(
                     actor, row["organization_id"], row["store_id"], entity_id,
                 ):
                     raise _not_found()

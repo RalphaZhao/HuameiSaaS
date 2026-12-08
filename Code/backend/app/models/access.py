@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BeforeValidator, Field, StringConstraints, model_validator
 
 from app.models.auth import Username
-from app.models.tenants import ApiModel, Code, ContactName, DisplayName, Reason, RequestModel
+from app.models.tenants import ApiModel, Code, ContactName, DateValue, DisplayName, Reason, RequestModel
 
 
 MemberStatus = Literal["invited", "active", "disabled"]
@@ -265,7 +265,7 @@ class MemberCreate(RequestModel):
     organization_id: UuidValue
     store_id: UuidValue | None = None
     department_id: UuidValue | None = None
-    valid_until: date | None = None
+    valid_until: DateValue | None = None
 
 
 class MemberUpdate(RequestModel):
@@ -291,7 +291,7 @@ class MemberScopeReplace(RequestModel):
     organization_id: UuidValue
     store_id: UuidValue | None = None
     department_id: UuidValue | None = None
-    valid_until: date | None = None
+    valid_until: DateValue | None = None
 
     @model_validator(mode="after")
     def validate_department_scope(self):

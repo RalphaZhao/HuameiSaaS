@@ -323,25 +323,32 @@ class TenantOperationsRepository:
 
     def create_invitation(
         self, invitation_id: str, tenant_id: str, member_id: str, token_hash: bytes,
-        expires_at: datetime, delivered_at: datetime | None, provider: str, now: datetime,
+        expires_at: datetime, now: datetime,
     ) -> None:
         self._write(
             "INSERT INTO tenant_invitations "
-            "(id, tenant_id, member_id, token_hash, status, issued_at, expires_at, delivered_at, "
-            "delivery_provider, created_at) "
-            "VALUES (%s, %s, %s, %s, 'pending', %s, %s, %s, %s, %s)",
-            (invitation_id, tenant_id, member_id, token_hash, now, expires_at, delivered_at, provider, now),
+            "(id, tenant_id, member_id, token_hash, status, issued_at, expires_at, created_at) "
+            "VALUES (%s, %s, %s, %s, 'pending_delivery', %s, %s, %s)",
+            (invitation_id, tenant_id, member_id, token_hash, now, expires_at, now),
         )
 
     def renew_invitation(
-        self, invitation_id: str, token_hash: bytes, expires_at: datetime,
-        delivered_at: datetime | None, provider: str, now: datetime,
+        self, invitation_id: str, token_hash: bytes, expires_at: datetime, now: datetime,
     ) -> None:
         self._write(
-            "UPDATE tenant_invitations SET token_hash = %s, status = 'pending', issued_at = %s, "
-            "expires_at = %s, delivered_at = %s, delivery_provider = %s, used_at = NULL, "
+            "UPDATE tenant_invitations SET token_hash = %s, status = 'pending_delivery', issued_at = %s, "
+            "expires_at = %s, delivered_at = NULL, delivery_provider = NULL, used_at = NULL, "
             "accepted_at = NULL, revoked_at = NULL WHERE id = %s",
-            (token_hash, now, expires_at, delivered_at, provider, invitation_id),
+            (token_hash, now, expires_at, invitation_id),
+        )
+
+    def mark_invitation_delivered(
+        self, invitation_id: str, delivered_at: datetime, provider: str,
+    ) -> None:
+        self._write(
+            "UPDATE tenant_invitations SET status = 'pending', delivered_at = %s, "
+            "delivery_provider = %s WHERE id = %s",
+            (delivered_at, provider, invitation_id),
         )
 
     def latest_invitation_id(self, tenant_id: str, member_id: str) -> str | None:
@@ -387,7 +394,8 @@ class TenantOperationsRepository:
 
     def scope_chain_valid(self, tenant_id: str, organization_id: str, store_id: str | None, department_id: str | None) -> bool:
         row = self._one(
-            "SELECT organization.id AS organization_id, store_row.id AS store_id, department.id AS department_id "
+            "SELECT organization.id AS organization_id, store_row.id AS store_id, department.id AS department_id, "
+            "department.store_id AS department_store_id "
             "FROM tenant_organizations AS organization "
             "LEFT JOIN tenant_stores AS store_row ON store_row.tenant_id = organization.tenant_id "
             "AND store_row.organization_id = organization.id AND store_row.id = %s "
@@ -398,8 +406,30 @@ class TenantOperationsRepository:
         )
         if row is None:
             return False
-        return (store_id is None or row["store_id"] is not None) and (
-            department_id is None or row["department_id"] is not None
+        if store_id is not None and row["store_id"] is None:
+            return False
+        if department_id is None:
+            return True
+        if row["department_id"] is None:
+            return False
+        return row["department_store_id"] == store_id
+
+    def lock_tenant(self, tenant_id: str) -> dict | None:
+        return self._one(
+            "SELECT id, status, version FROM tenants WHERE id = %s FOR UPDATE",
+            (tenant_id,),
+        )
+
+    def active_admin_grants(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
+        return self._all(
+            "SELECT grant_row.scope_organization_id, grant_row.scope_store_id, "
+            "grant_row.scope_department_id, grant_row.valid_until "
+            "FROM tenant_member_grants AS grant_row "
+            "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
+            "WHERE grant_row.tenant_id = %s AND grant_row.member_id = %s "
+            "AND grant_row.status = 'active' AND grant_row.valid_from <= %s "
+            "AND grant_row.valid_until > %s AND role.status = 'active' AND role.code = 'tenant_admin'",
+            (tenant_id, member_id, now, now),
         )
 
     def count_other_admins(self, tenant_id: str, excluded_member_id: str, now: datetime) -> int:

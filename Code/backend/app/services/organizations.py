@@ -30,7 +30,10 @@ from app.services.access import (
     require_action,
     scope_allows_department,
     scope_allows_organization,
+    scope_allows_organization_manage,
     scope_allows_store,
+    scope_allows_store_manage,
+    scope_allows_tenant_global,
 )
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
 from app.services.tenancy_rules import (
@@ -86,6 +89,8 @@ class OrganizationService:
                 actor = self._actor(connection, token, tenant_id, platform)
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 require_action(actor, TENANT_ORGANIZATION_MANAGE)
+                if not scope_allows_tenant_global(actor):
+                    raise _not_found()
                 repository = TenantOperationsRepository(connection)
                 now = now_utc()
                 organization_id = str(uuid4())
@@ -124,7 +129,7 @@ class OrganizationService:
                 actor = self._actor(connection, token, tenant_id, platform)
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 require_action(actor, TENANT_ORGANIZATION_MANAGE)
-                if not scope_allows_organization(actor, organization_id):
+                if not scope_allows_organization_manage(actor, organization_id):
                     raise _not_found()
                 repository = TenantOperationsRepository(connection)
                 row = repository.find_organization(tenant_id, organization_id, for_update=True)
@@ -213,7 +218,7 @@ class OrganizationService:
                 require_action(actor, TENANT_STORE_MANAGE)
                 repository = TenantOperationsRepository(connection)
                 organization = repository.find_organization(tenant_id, str(data.organization_id))
-                if organization is None or not scope_allows_organization(actor, str(data.organization_id)):
+                if organization is None or not scope_allows_organization_manage(actor, str(data.organization_id)):
                     raise _not_found()
                 now = now_utc()
                 store_id = str(uuid4())
@@ -267,7 +272,7 @@ class OrganizationService:
                 if row is None or not scope_allows_store(actor, row["organization_id"], store_id):
                     raise _not_found()
                 organization = repository.find_organization(tenant_id, str(data.organization_id))
-                if organization is None or not scope_allows_organization(actor, str(data.organization_id)):
+                if organization is None or not scope_allows_organization_manage(actor, str(data.organization_id)):
                     raise _not_found()
                 before = _store_data(row, connection, tenant_id)
                 if row["version"] != data.version:
@@ -344,9 +349,9 @@ class OrganizationService:
                 row = finder(tenant_id, entity_id, for_update=True)
                 if row is None:
                     raise _not_found()
-                if kind == "organization" and not scope_allows_organization(actor, entity_id):
+                if kind == "organization" and not scope_allows_organization_manage(actor, entity_id):
                     raise _not_found()
-                if kind == "store" and not scope_allows_store(actor, row["organization_id"], entity_id):
+                if kind == "store" and not scope_allows_store_manage(actor, row["organization_id"], entity_id):
                     raise _not_found()
                 if kind == "department" and not scope_allows_department(
                     actor, row["organization_id"], row["store_id"], entity_id,
