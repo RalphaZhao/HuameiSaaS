@@ -33,6 +33,19 @@ def onboarding_payload() -> dict:
     }
 
 
+class _FakeTenantService:
+    def __init__(self) -> None:
+        self.last_data: OnboardingRequest | None = None
+
+    def onboard(self, token, idempotency_key, request_id, data):
+        self.last_data = data
+        from app.models.tenants import OnboardingResult
+        return OnboardingResult(
+            tenant_id="11111111-1111-4111-8111-111111111111",
+            member_id="22222222-2222-4222-8222-222222222222",
+            invitation_id="33333333-3333-4333-8333-333333333333",
+        ), False
+
 class TenantContractTests(IsolatedAsyncioTestCase):
     def test_request_digest_uses_normalized_codes_and_identifiers(self) -> None:
         first = OnboardingRequest.model_validate(onboarding_payload())
@@ -66,6 +79,25 @@ class TenantContractTests(IsolatedAsyncioTestCase):
         self.assertFalse(can_transition("pending", "exited"))
         self.assertEqual(TENANT_TRANSITIONS["exited"], frozenset())
 
+    async def test_onboard_route_accepts_contract_and_returns_camel_case(self) -> None:
+        with patch.dict(os.environ, {}):
+            os.environ.pop("HUAMEI_MYSQL_URL", None)
+            app = create_app()
+        fake = _FakeTenantService()
+        app.state.tenant_service = fake
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver",
+            headers={"Origin": "http://127.0.0.1:5173"},
+        ) as client:
+            response = await client.post(
+                "/platform/tenants", json=onboarding_payload(),
+                headers={"Idempotency-Key": str(uuid4())},
+            )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(set(response.json()), {"tenantId", "memberId", "invitationId"})
+        self.assertIsNotNone(fake.last_data)
+        self.assertEqual(fake.last_data.tenant.code, "acme-01")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
     async def test_route_headers_origin_json_and_request_id_contract(self) -> None:
         with patch.dict(os.environ, {}):
             os.environ.pop("HUAMEI_MYSQL_URL", None)

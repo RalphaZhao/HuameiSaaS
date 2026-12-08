@@ -28,11 +28,17 @@ def _camel(value: str) -> str:
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(
+        extra="forbid", populate_by_name=True, alias_generator=_camel,
+    )
+
+
+class RequestModel(ApiModel):
+    model_config = ConfigDict(
         extra="forbid", strict=True, populate_by_name=True, alias_generator=_camel,
     )
 
 
-class ServiceFields(ApiModel):
+class ServiceFields(RequestModel):
     legal_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     subject_identifier: Identifier
     contact_name: ContactName
@@ -52,31 +58,31 @@ class TenantOnboardingInput(ServiceFields):
     name: DisplayName
 
 
-class OrganizationInput(ApiModel):
+class OrganizationInput(RequestModel):
     code: Code
     name: DisplayName
 
 
-class StoreInput(ApiModel):
+class StoreInput(RequestModel):
     code: Code
     name: DisplayName
     address: Address
     confirmed_by: ContactName
 
 
-class DepartmentInput(ApiModel):
+class DepartmentInput(RequestModel):
     code: Code
     name: DisplayName
     scope: Literal["organization", "store"]
 
 
-class AdministratorInput(ApiModel):
+class AdministratorInput(RequestModel):
     username: Username
     display_name: ContactName
     contact: ContactName
 
 
-class OnboardingRequest(ApiModel):
+class OnboardingRequest(RequestModel):
     tenant: TenantOnboardingInput
     organization: OrganizationInput
     store: StoreInput
@@ -88,7 +94,7 @@ class TenantUpdateRequest(ServiceFields):
     version: Annotated[int, Field(ge=1)]
 
 
-class TenantStatusRequest(ApiModel):
+class TenantStatusRequest(RequestModel):
     version: Annotated[int, Field(ge=1)]
     status: TenantStatus
     reason: Reason
