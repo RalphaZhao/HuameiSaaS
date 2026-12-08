@@ -88,7 +88,13 @@ export function OrganizationMaintenance({ kind, scope, permissions, visibleScope
     setPending(true)
     setError('')
     setConflict(false)
-    entityApi.list(scope, kind, filters, controller.signal).then(setResult).catch((failure: unknown) => {
+    entityApi.list(scope, kind, filters, controller.signal).then((data) => {
+      setResult(data)
+      setEditor((current) => current?.mode === 'edit'
+        ? { ...current, item: data.items.find((item) => item.id === current.item?.id) ?? current.item }
+        : current)
+      setStatusTarget((current) => current ? data.items.find((item) => item.id === current.id) ?? current : current)
+    }).catch((failure: unknown) => {
       if (!controller.signal.aborted) handleTenantError(failure, onExpired, setError)
     }).finally(() => {
       if (!controller.signal.aborted) setPending(false)

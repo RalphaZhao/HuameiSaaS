@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   deliveryStatusLabels,
   memberApi,
@@ -53,6 +53,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   const [form, setForm] = useState<MemberFormState>(emptyMemberForm)
   const [formBusy, setFormBusy] = useState(false)
   const [formError, setFormError] = useState('')
+  const createAttempt = useRef({ fingerprint: '', key: '' })
 
   useEffect(() => {
     if (!permissions.canRead) {
@@ -205,7 +206,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     setFormBusy(true)
     setFormError('')
     try {
-      const result = await memberApi.create(scope, {
+      const body = {
         username: form.username.trim(),
         displayName: form.displayName.trim(),
         contact: form.contact.trim(),
@@ -214,7 +215,13 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         storeId: input.storeId,
         departmentId: input.departmentId,
         validUntil: input.validUntil,
-      }, crypto.randomUUID())
+      }
+      const fingerprint = JSON.stringify(body)
+      if (createAttempt.current.fingerprint !== fingerprint) {
+        createAttempt.current = { fingerprint, key: crypto.randomUUID() }
+      }
+      const result = await memberApi.create(scope, body, createAttempt.current.key)
+      createAttempt.current = { fingerprint: '', key: '' }
       setCreating(false)
       setForm(emptyMemberForm)
       setSelected(result.member)
