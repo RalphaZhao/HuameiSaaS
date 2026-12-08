@@ -16,6 +16,7 @@ from app.models.auth import Username
 from app.services.access import AccessError
 from app.services.auth import PASSWORDS
 from app.services.production import validate_production
+from app.services.recovery_outbox import RecoveryOutboxService
 from app.services.tenant_control import TenantControlService
 
 
@@ -67,6 +68,14 @@ def export_tenant_invitation_token(
     return TenantControlService(database).export_invitation_token(settings, invitation_id)
 
 
+def retry_recovery_outbox(
+    database: Database, settings: Settings, recovery_request_id: str,
+) -> bool:
+    return RecoveryOutboxService(database, settings).attempt(
+        recovery_request_id, str(uuid4()),
+    )
+
+
 def assign_tenant_admin_scope(database: Database, tenant_code: str, username: str) -> dict:
     return TenantControlService(database).assign_tenant_admin_scope(tenant_code, username)
 
@@ -95,6 +104,8 @@ def main() -> int:
     retry.add_argument("--invitation-id", required=True)
     export_token = commands.add_parser("export-invitation-token", help="受控导出加密 outbox 邀请令牌")
     export_token.add_argument("--invitation-id", required=True)
+    recovery_retry = commands.add_parser("retry-recovery-outbox", help="重试密码找回受控投递")
+    recovery_retry.add_argument("--request-id", required=True)
     args = parser.parse_args()
     try:
         settings = Settings()
@@ -128,6 +139,9 @@ def main() -> int:
             print("邀请投递完成" if delivered else "邀请仍待重试")
         elif args.command == "export-invitation-token":
             print(export_tenant_invitation_token(database, settings, args.invitation_id))
+        elif args.command == "retry-recovery-outbox":
+            delivered = retry_recovery_outbox(database, settings, args.request_id)
+            print("找回投递完成" if delivered else "找回仍待重试")
         else:
             metadata, token = issue_tenant_invitation(database, args.invitation_id, args.note)
             print(json.dumps(metadata, ensure_ascii=False))

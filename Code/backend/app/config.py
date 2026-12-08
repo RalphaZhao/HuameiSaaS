@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr, field_validator
@@ -19,6 +21,7 @@ class Settings(BaseSettings):
     recovery_enabled: bool = True
     recovery_provider: str = "manual"
     recovery_delivery_dir: str | None = None
+    recovery_outbox_key: SecretStr | None = None
     invitation_delivery_provider: str = "controlled"
     invitation_delivery_dir: str | None = None
     invitation_outbox_key: SecretStr | None = None
@@ -54,3 +57,12 @@ class Settings(BaseSettings):
         if self.invitation_delivery_provider != "controlled":
             return False
         return self.invitation_outbox_key is not None
+
+    @property
+    def recovery_delivery_ready(self) -> bool:
+        if not self.recovery_enabled or self.recovery_provider != "manual":
+            return False
+        if self.recovery_outbox_key is None or not self.recovery_delivery_dir:
+            return False
+        root = Path(self.recovery_delivery_dir).expanduser()
+        return root.is_dir() and os.access(root, os.W_OK)

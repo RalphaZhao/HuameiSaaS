@@ -1,7 +1,6 @@
 import hashlib
 import secrets
 from datetime import timedelta
-from pathlib import Path
 from uuid import uuid4
 
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -17,6 +16,7 @@ from app.models.security import (
 )
 from app.services.access import AccessError, now_utc, record_failure
 from app.services.auth import PASSWORDS
+from app.services.recovery_outbox import RecoveryOutboxService
 from app.services.tenancy_rules import normalize_code, normalize_username
 
 
@@ -27,14 +27,22 @@ class RecoveryService:
     def __init__(self, database: Database, settings: Settings) -> None:
         self._database = database
         self._settings = settings
+        self._outbox = RecoveryOutboxService(database, settings)
 
     def capabilities(self, tenant_code: str | None = None) -> RecoveryCapabilities:
-        enabled = self._settings.recovery_enabled and self._settings.recovery_provider == "manual"
+        enabled = (
+            self._settings.recovery_enabled
+            and self._settings.recovery_provider == "manual"
+            and self._settings.recovery_outbox_key is not None
+            and self._settings.recovery_delivery_dir is not None
+        )
         ttl = RECOVERY_LIFETIME_SECONDS
-        if tenant_code and self._database is not None:
+        if self._database is not None:
             with self._database.transaction() as connection:
-                policy = SecurityPolicyRepository(connection).tenant_policy_for_code(
-                    normalize_code(tenant_code),
+                policies = SecurityPolicyRepository(connection)
+                policy = (
+                    policies.tenant_policy_for_code(normalize_code(tenant_code))
+                    if tenant_code else policies.platform_policy()
                 )
                 ttl = policy.recovery_ttl_seconds
                 enabled = enabled and policy.recovery_enabled
@@ -45,7 +53,12 @@ class RecoveryService:
         )
 
     def request(self, data: RecoveryRequestInput, request_id: str) -> None:
-        if not self._settings.recovery_enabled or self._settings.recovery_provider != "manual":
+        if (
+            not self._settings.recovery_enabled
+            or self._settings.recovery_provider != "manual"
+            or self._settings.recovery_outbox_key is None
+            or self._settings.recovery_delivery_dir is None
+        ):
             raise AccessError(503, "RECOVERY_DISABLED", "密码找回功能未启用")
         now = now_utc()
         token = secrets.token_urlsafe(32)
@@ -87,14 +100,23 @@ class RecoveryService:
                      _digest(f"{data.scope}:{data.tenant_code or ''}:{data.username.lower()}"),
                      token_hash, expires_at, now),
                 )
+                self._outbox.enqueue(connection, request_key, token, now)
                 TenantAuthRepository(connection).audit(
                     request_id, "system", None, None, tenant_id,
                     "auth.recovery.request", "password_recovery", request_key,
-                    "success" if identity else "denied", now,
-                    reason="RECOVERY_REQUESTED" if identity else "RECOVERY_UNIFORM_RESPONSE",
+                    "success", now, reason="RECOVERY_REQUEST_ACCEPTED",
                 )
-        if identity:
-            self._deliver(request_key, token)
+        try:
+            self._outbox.attempt(request_key, request_id)
+        except Exception:
+            record_failure(
+                self._database, request_id=request_id, action="auth.recovery.deliver",
+                target_type="password_recovery", target_id=request_key,
+                outcome="failed", reason="RECOVERY_DELIVERY_INTERNAL",
+            )
+
+    def retry_outbox(self, recovery_request_id: str, request_id: str) -> bool:
+        return self._outbox.attempt(recovery_request_id, request_id)
 
     def complete(self, data: RecoveryCompleteRequest, request_id: str) -> None:
         try:
@@ -196,17 +218,6 @@ class RecoveryService:
             "AND member.status = 'active' AND tenant.status IN ('trial', 'active')",
             (tenant_code, username),
         )
-
-    def _deliver(self, request_id: str, token: str) -> None:
-        directory = self._settings.recovery_delivery_dir
-        if not directory:
-            return
-        root = Path(directory).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        target = (root / f"recovery-{request_id}.txt").resolve()
-        if root not in target.parents:
-            raise AccessError(500, "RECOVERY_DELIVERY_INVALID", "找回投递目录无效")
-        target.write_text(token, encoding="utf-8")
 
     @staticmethod
     def _one(connection, sql: str, parameters: tuple) -> dict | None:
