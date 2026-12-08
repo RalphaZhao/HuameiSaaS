@@ -51,6 +51,20 @@ def issue_tenant_invitation(
     return TenantControlService(database).issue_invitation(invitation_id, delivery_note)
 
 
+def retry_invitation_outbox(
+    database: Database, settings: Settings, invitation_id: str,
+) -> bool:
+    return TenantControlService(database).retry_invitation_delivery(
+        settings, invitation_id, str(uuid4()),
+    )
+
+
+def export_tenant_invitation_token(
+    database: Database, settings: Settings, invitation_id: str,
+) -> str:
+    return TenantControlService(database).export_invitation_token(settings, invitation_id)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="华美 SaaS 数据库管理")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -66,6 +80,10 @@ def main() -> int:
     invitation = commands.add_parser("issue-tenant-invitation", help="受控签发租户成员邀请")
     invitation.add_argument("--invitation-id", required=True)
     invitation.add_argument("--note")
+    retry = commands.add_parser("retry-invitation-outbox", help="重试租户邀请受控投递")
+    retry.add_argument("--invitation-id", required=True)
+    export_token = commands.add_parser("export-invitation-token", help="受控导出加密 outbox 邀请令牌")
+    export_token.add_argument("--invitation-id", required=True)
     args = parser.parse_args()
     try:
         settings = Settings()
@@ -87,6 +105,11 @@ def main() -> int:
         elif args.command == "assign-platform-role":
             result = assign_platform_role(database, args.username, args.role, args.tenant_code)
             print(json.dumps(result, ensure_ascii=False))
+        elif args.command == "retry-invitation-outbox":
+            delivered = retry_invitation_outbox(database, settings, args.invitation_id)
+            print("邀请投递完成" if delivered else "邀请仍待重试")
+        elif args.command == "export-invitation-token":
+            print(export_tenant_invitation_token(database, settings, args.invitation_id))
         else:
             metadata, token = issue_tenant_invitation(database, args.invitation_id, args.note)
             print(json.dumps(metadata, ensure_ascii=False))

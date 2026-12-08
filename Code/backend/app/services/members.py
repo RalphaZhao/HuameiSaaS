@@ -39,7 +39,8 @@ from app.services.access import (
     utc,
 )
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
-from app.services.invitation_delivery import ControlledInvitationDelivery
+from app.services.invitation_delivery import ControlledInvitationDelivery, InvitationOutboxCipher
+from app.services.invitation_outbox import InvitationOutboxService
 from app.services.tenancy_rules import (
     TENANT_MEMBER_CREATE,
     TENANT_MEMBER_INVITATION,
@@ -56,6 +57,8 @@ class MemberService:
     def __init__(self, database: Database, settings: Settings) -> None:
         self._database = database
         self._delivery = ControlledInvitationDelivery(settings)
+        self._outbox = InvitationOutboxService(database, settings)
+        self._outbox_cipher = InvitationOutboxCipher(settings)
 
     def list_members(
         self, tenant_id: str, token: str | None, *, platform: bool, request_id: str,
@@ -110,6 +113,16 @@ class MemberService:
                 )
                 if record["status"] == "completed":
                     if record["operation"] != "tenant.member.create" or record["request_digest"] != digest:
+                        raise AccessError(409, "IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT")
+                    replay = MemberCreateResult.model_validate(_json(record["response_body"]))
+                    current = repository.find_member(tenant_id, str(replay.member.id))
+                    current_scopes = self._scope_models(
+                        repository.member_scopes(tenant_id, str(replay.member.id), now_utc()),
+                    )
+                    return MemberCreateResult(
+                        member=_member_view(current, current_scopes), invitation=_invitation(current),
+                    ), True
+                    if record["operation"] != "tenant.member.create" or record["request_digest"] != digest:
                         raise AccessError(409, "IDEMPOTENCY_CONFLICT", "幂等键已用于不同请求")
                     return MemberCreateResult.model_validate(_json(record["response_body"])), True
                 if record["operation"] != "tenant.member.create" or record["request_digest"] != digest:
@@ -144,6 +157,10 @@ class MemberService:
                     invitation_id, tenant_id, member_id, _digest(token_value),
                     invitation_expires_at, now,
                 )
+                repository.upsert_invitation_outbox(
+                    str(uuid4()), tenant_id, invitation_id, provider,
+                    self._outbox_cipher.encrypt(token_value), now,
+                )
                 row = repository.find_member(tenant_id, member_id)
                 scopes = self._scope_models(repository.member_scopes(tenant_id, member_id, now))
                 result = MemberCreateResult(
@@ -158,17 +175,19 @@ class MemberService:
                 repository.complete_idempotency(
                     record["id"], 201, result.model_dump(mode="json", by_alias=True), now,
                 )
-            delivered_at = self._deliver_after_commit(
-                tenant_id, invitation_id, username, token_value, provider,
-                invitation_expires_at, request_id, actor,
+            self._outbox.attempt(
+                tenant_id, invitation_id, request_id,
+                actor_member_id=actor.member_id, actor_account_id=actor.account_id,
             )
-            delivered_result = result.model_copy(update={
-                "invitation": InvitationView(
-                    id=invitation_id, status="pending", expires_at=utc(invitation_expires_at),
-                    delivered_at=utc(delivered_at), delivery_provider=provider,
+            with self._database.transaction() as connection:
+                repository = TenantOperationsRepository(connection)
+                current = repository.find_member(tenant_id, member_id)
+                current_scopes = self._scope_models(
+                    repository.member_scopes(tenant_id, member_id, now_utc()),
                 )
-            })
-            return delivered_result, False
+                return MemberCreateResult(
+                    member=_member_view(current, current_scopes), invitation=_invitation(current),
+                ), False
         except AccessError as error:
             if actor:
                 record_failure(
@@ -316,6 +335,10 @@ class MemberService:
                 repository.renew_invitation(
                     invitation_id, _digest(token_value), invitation_expires_at, now,
                 )
+                repository.upsert_invitation_outbox(
+                    str(uuid4()), tenant_id, invitation_id, provider,
+                    self._outbox_cipher.encrypt(token_value), now,
+                )
                 repository.bump_member_version(tenant_id, member_id, now)
                 updated = repository.find_member(tenant_id, member_id)
                 updated_scopes = self._scope_models(
@@ -330,16 +353,19 @@ class MemberService:
                     now=now, actor_member_id=actor.member_id, actor_account_id=actor.account_id,
                     reason="RENEW",
                 )
-            delivered_at = self._deliver_after_commit(
-                tenant_id, invitation_id, row["username"], token_value, provider,
-                invitation_expires_at, request_id, actor,
+            self._outbox.attempt(
+                tenant_id, invitation_id, request_id,
+                actor_member_id=actor.member_id, actor_account_id=actor.account_id,
             )
-            return result.model_copy(update={
-                "invitation": InvitationView(
-                    id=invitation_id, status="pending", expires_at=utc(invitation_expires_at),
-                    delivered_at=utc(delivered_at), delivery_provider=provider,
+            with self._database.transaction() as connection:
+                repository = TenantOperationsRepository(connection)
+                current = repository.find_member(tenant_id, member_id)
+                current_scopes = self._scope_models(
+                    repository.member_scopes(tenant_id, member_id, now_utc()),
                 )
-            })
+                return MemberCreateResult(
+                    member=_member_view(current, current_scopes), invitation=_invitation(current),
+                )
         except AccessError as error:
             if actor:
                 record_failure(
@@ -452,26 +478,6 @@ class MemberService:
                 raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
             repository.touch_session(actor.session_id, now)
 
-    def _deliver_after_commit(
-        self, tenant_id: str, invitation_id: str, username: str, token_value: str,
-        provider: str, expires_at: datetime, request_id: str, actor: ActorContext,
-    ) -> datetime:
-        delivered_at = self._delivery.deliver(
-            tenant_id, invitation_id, username, token_value, provider,
-        )
-        now = now_utc()
-        with self._database.transaction() as connection:
-            TenantOperationsRepository(connection).mark_invitation_delivered(
-                invitation_id, delivered_at, provider,
-            )
-            audit_success(
-                connection, request_id=request_id, action="tenant.invitation.deliver",
-                target_type="tenant_invitation", target_id=invitation_id, tenant_id=tenant_id,
-                now=now, actor_member_id=actor.member_id, actor_account_id=actor.account_id,
-                after={"status": "pending", "deliveryProvider": provider},
-            )
-        return delivered_at
-
     def _actor(
         self, connection, token: str | None, tenant_id: str, platform: bool, *, touch: bool = True,
     ) -> ActorContext:
@@ -548,6 +554,8 @@ def _invitation(row: dict) -> InvitationView | None:
 def _grant_covers(
     grant: dict, organization_id: str, store_id: str | None, department_id: str | None,
 ) -> bool:
+    if grant.get("scope_type") == "tenant":
+        return True
     if str(grant["scope_organization_id"]) != organization_id:
         return False
     grant_store = str(grant["scope_store_id"]) if grant["scope_store_id"] else None

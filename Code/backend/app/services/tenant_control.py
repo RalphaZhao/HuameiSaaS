@@ -5,8 +5,11 @@ from uuid import uuid4
 
 from app.database import Database
 from app.database.permissions import PermissionRepository
+from app.database.tenant_operations import TenantOperationsRepository
 from app.database.tenants import TenantRepository
+from app.config import Settings
 from app.services.access import INVITATION_LIFETIME
+from app.services.invitation_outbox import InvitationOutboxService
 from app.services.tenancy_rules import normalize_code, normalize_username
 
 
@@ -45,6 +48,21 @@ class TenantControlService:
                 "tenantCode": normalized_tenant_code,
                 "bindingId": binding["binding_id"],
             }
+
+    def export_invitation_token(self, settings: Settings, invitation_id: str) -> str:
+        return InvitationOutboxService(self._database, settings).export_token(invitation_id)
+
+    def retry_invitation_delivery(
+        self, settings: Settings, invitation_id: str, request_id: str,
+    ) -> bool:
+        with self._database.transaction() as connection:
+            tenant_id = TenantOperationsRepository(connection).invitation_tenant_id(invitation_id)
+        if tenant_id is None:
+            raise ValueError("邀请不存在")
+        delivered_at = InvitationOutboxService(self._database, settings).attempt(
+            tenant_id, invitation_id, request_id,
+        )
+        return delivered_at is not None
 
     def issue_invitation(
         self, invitation_id: str, delivery_note: str | None = None,
