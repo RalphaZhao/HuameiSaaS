@@ -30,7 +30,22 @@ function detail(version: number, legalName: string): TenantDetailData {
     stores: [],
     departments: [],
     members: [],
-    permissions: { canUpdate: true, canChangeStatus: false, canReadMembers: true },
+    permissions: {
+      canUpdate: true,
+      canChangeStatus: false,
+      canReadMembers: true,
+      canReadOrganizations: true,
+      canManageOrganizations: false,
+      canReadStores: true,
+      canManageStores: false,
+      canReadDepartments: true,
+      canManageDepartments: false,
+      canManageMembers: false,
+      canInviteMembers: false,
+      canRenewInvitations: false,
+      canChangeMemberStatus: false,
+      canReplaceMemberGrants: false,
+    },
   }
 }
 

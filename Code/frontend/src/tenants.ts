@@ -72,6 +72,17 @@ export interface TenantPermissions {
   canUpdate: boolean
   canChangeStatus: boolean
   canReadMembers: boolean
+  canReadOrganizations: boolean
+  canManageOrganizations: boolean
+  canReadStores: boolean
+  canManageStores: boolean
+  canReadDepartments: boolean
+  canManageDepartments: boolean
+  canManageMembers: boolean
+  canInviteMembers: boolean
+  canRenewInvitations: boolean
+  canChangeMemberStatus: boolean
+  canReplaceMemberGrants: boolean
 }
 
 export interface TenantDetail {

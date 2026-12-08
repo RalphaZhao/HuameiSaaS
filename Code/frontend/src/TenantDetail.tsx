@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
+import { OrganizationMaintenance } from './OrganizationMaintenance'
 import {
   handleTenantError,
   isVersionConflict,
@@ -7,17 +8,15 @@ import {
   tenantError,
   tenantStatuses,
   transitions,
-  type DepartmentItem,
   type InvitationStatus,
   type MemberStatus,
-  type OrganizationItem,
   type ServiceFields,
-  type StoreItem,
   type Tenant,
   type TenantDetail as TenantDetailData,
   type TenantMember,
   type TenantStatus,
 } from './tenants'
+import type { VisibleScope } from './workspace'
 
 export type DetailTab = 'service' | 'organization' | 'members'
 
@@ -116,7 +115,7 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
             onUpdated={replaceTenant} onRefresh={() => setRevision((value) => value + 1)} onExpired={onExpired} />
         )}
         {tab === 'organization' && (
-          <OrganizationPanel organizations={detail.organizations} stores={detail.stores} departments={detail.departments} />
+          <OrganizationPanel detail={detail} onExpired={onExpired} />
         )}
         {tab === 'members' && (
           <MembersPanel members={detail.members} canRead={detail.permissions.canReadMembers} />
@@ -303,50 +302,54 @@ function ServicePanel({ tenant, permissions, onUpdated, onRefresh, onExpired }: 
   )
 }
 
-function OrganizationPanel({ organizations, stores, departments }: {
-  organizations: OrganizationItem[]
-  stores: StoreItem[]
-  departments: DepartmentItem[]
-}) {
-  const organizationName = (id: string) => organizations.find((item) => item.id === id)?.name ?? id
-  const storeName = (id: string | null) => id ? stores.find((item) => item.id === id)?.name ?? id : '机构共用'
+function OrganizationPanel({ detail, onExpired }: { detail: TenantDetailData; onExpired: () => void }) {
+  const scopes = platformScopes(detail)
+  const scope = { kind: 'platform' as const, tenantId: detail.tenant.id }
   return (
     <div className="detail-stack">
-      <section className="detail-section">
-        <h3>机构</h3>
-        {organizations.length === 0 ? <p className="empty-inline">暂无机构。</p> : (
-          <div className="tenant-table-wrap"><table className="tenant-table">
-            <thead><tr><th>机构编码</th><th>机构名称</th><th>状态</th><th>版本</th></tr></thead>
-            <tbody>{organizations.map((item) => <tr key={item.id}><td>{item.code}</td><td>{item.name}</td><td>{entityStatusLabel(item.status)}</td><td>{item.version}</td></tr>)}</tbody>
-          </table></div>
-        )}
-      </section>
-      <section className="detail-section">
-        <h3>门店</h3>
-        {stores.length === 0 ? <p className="empty-inline">暂无门店。</p> : (
-          <div className="tenant-table-wrap"><table className="tenant-table">
-            <thead><tr><th>门店</th><th>所属机构</th><th>地址</th><th>资料确认人</th><th>状态</th></tr></thead>
-            <tbody>{stores.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{item.address}</td><td>{item.confirmedBy}</td><td>{entityStatusLabel(item.status)}</td></tr>)}</tbody>
-          </table></div>
-        )}
-      </section>
-      <section className="detail-section">
-        <h3>部门</h3>
-        {departments.length === 0 ? <p className="empty-inline">暂无部门。</p> : (
-          <div className="tenant-table-wrap"><table className="tenant-table">
-            <thead><tr><th>部门</th><th>所属机构</th><th>归属范围</th><th>状态</th></tr></thead>
-            <tbody>{departments.map((item) => <tr key={item.id}><td>{item.name}<div className="cell-subtitle">{item.code}</div></td><td>{organizationName(item.organizationId)}</td><td>{storeName(item.storeId)}</td><td>{entityStatusLabel(item.status)}</td></tr>)}</tbody>
-          </table></div>
-        )}
-      </section>
+      <OrganizationMaintenance kind="organizations" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
+        permissions={{ canRead: detail.permissions.canReadOrganizations, canManage: detail.permissions.canManageOrganizations }} />
+      <OrganizationMaintenance kind="stores" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
+        permissions={{ canRead: detail.permissions.canReadStores, canManage: detail.permissions.canManageStores }} />
+      <OrganizationMaintenance kind="departments" scope={scope} visibleScopes={scopes} onExpired={onExpired} embedded
+        permissions={{ canRead: detail.permissions.canReadDepartments, canManage: detail.permissions.canManageDepartments }} />
     </div>
   )
 }
 
-const entityStatusLabels: Record<string, string> = {
-  pending: '待启用',
-  active: '正常',
-  disabled: '停用',
+function platformScopes(detail: TenantDetailData): VisibleScope[] {
+  const scopes: VisibleScope[] = detail.organizations.map((organization) => ({
+    id: 'organization:' + organization.id,
+    organizationId: organization.id,
+    organizationName: organization.name,
+    storeId: null,
+    storeName: null,
+    departmentId: null,
+    departmentName: null,
+  }))
+  for (const store of detail.stores) {
+    scopes.push({
+      id: 'store:' + store.id,
+      organizationId: store.organizationId,
+      organizationName: detail.organizations.find((item) => item.id === store.organizationId)?.name ?? store.organizationId,
+      storeId: store.id,
+      storeName: store.name,
+      departmentId: null,
+      departmentName: null,
+    })
+  }
+  for (const department of detail.departments) {
+    scopes.push({
+      id: 'department:' + department.id,
+      organizationId: department.organizationId,
+      organizationName: detail.organizations.find((item) => item.id === department.organizationId)?.name ?? department.organizationId,
+      storeId: department.storeId,
+      storeName: detail.stores.find((item) => item.id === department.storeId)?.name ?? null,
+      departmentId: department.id,
+      departmentName: department.name,
+    })
+  }
+  return scopes
 }
 const invitationLabels: Record<InvitationStatus, string> = {
   pending_delivery: '待投递',
@@ -361,9 +364,7 @@ const memberStatusLabels: Record<MemberStatus, string> = {
   disabled: '停用',
 }
 
-function entityStatusLabel(status: string): string {
-  return entityStatusLabels[status] ?? '状态待确认'
-}
+
 
 function memberStatusLabel(status: MemberStatus): string {
   return memberStatusLabels[status] ?? '成员状态待确认'
