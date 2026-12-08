@@ -20,8 +20,7 @@ describe('ActivationPage', () => {
     window.history.replaceState({}, document.title, '/activate#token=invite-token')
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(response(200, {
-        tenantCode: 'TENANT-001',
-        tenantName: '测试租户',
+        tenant: { id: 'tenant-1', code: 'TENANT-001', name: '测试租户', status: 'active' },
         username: 'member.one',
         displayName: '受邀成员',
         expiresAt: '2026-12-20T12:00:00Z',

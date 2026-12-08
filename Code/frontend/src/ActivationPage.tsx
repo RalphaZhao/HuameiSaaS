@@ -81,9 +81,9 @@ export function ActivationPage() {
 
         {invitation && state !== 'error' && state !== 'success' && (
           <div className="activation-invitation">
-            <p><strong>{invitation.tenantName}</strong> 邀请 <strong>{invitation.displayName}</strong> 激活账号。</p>
+            <p><strong>{invitation.tenant.name}</strong> 邀请 <strong>{invitation.displayName}</strong> 激活账号。</p>
             <dl className="activation-meta">
-              <div><dt>租户编码</dt><dd>{invitation.tenantCode}</dd></div>
+              <div><dt>租户编码</dt><dd>{invitation.tenant.code}</dd></div>
               <div><dt>登录账号</dt><dd>{invitation.username}</dd></div>
               <div><dt>邀请有效至</dt><dd>{formatDateTime(invitation.expiresAt)}</dd></div>
             </dl>

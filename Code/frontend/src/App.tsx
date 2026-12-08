@@ -12,7 +12,7 @@ import { WorkspaceShell } from './WorkspaceShell'
 import { accessError, tenantAuth } from './access'
 import { ApiError, auth, authError, type Account } from './auth'
 import { groups as platformGroups, homePage as platformHome, pages as platformPages } from './pages'
-import { tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
+import { hasAction, memberActions, tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
 
 type WorkspaceSession =
   | { kind: 'platform'; account: Account }
@@ -160,7 +160,7 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
       {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
       {current.name === 'platform-overview' && (
-        <OverviewPage audience="platform" quickLinks={platformQuickLinks} onExpired={onExpired} />
+        <OverviewPage audience="platform" account={account} quickLinks={platformQuickLinks} onExpired={onExpired} />
       )}
     </WorkspaceShell>
   )
@@ -233,7 +233,7 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       current={current} storageKey={`huamei.tenant.${workspace.tenant.id}.tabs`} brand={`${workspace.tenant.name} 租户后台`}
       onExpired={onExpired} onLogout={logout}>
       {current.name === 'tenant-overview' && (
-        <OverviewPage audience="tenant" workspace={workspace} quickLinks={quickLinks} onExpired={onExpired} />
+        <OverviewPage audience="tenant" account={account} workspace={workspace} quickLinks={quickLinks} onExpired={onExpired} />
       )}
       {current.name === 'tenant-sessions' && <SessionsPage onExpired={onExpired} api={tenantSessionApi} />}
       {current.name === 'tenant-organizations' && (
@@ -256,10 +256,10 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
           permissions={{
             canRead: workspace.permissions.canReadMembers,
             canManage: workspace.permissions.canManageMembers,
-            canInvite: workspace.permissions.canInviteMembers,
-            canRenew: workspace.permissions.canRenewInvitations,
-            canChangeStatus: workspace.permissions.canChangeMemberStatus,
-            canReplaceGrants: workspace.permissions.canReplaceMemberGrants,
+            canInvite: hasAction(workspace.permissions, memberActions.create),
+            canRenew: hasAction(workspace.permissions, memberActions.invitation),
+            canChangeStatus: hasAction(workspace.permissions, memberActions.status),
+            canReplaceGrants: hasAction(workspace.permissions, memberActions.scope),
           }} />
       )}
     </WorkspaceShell>

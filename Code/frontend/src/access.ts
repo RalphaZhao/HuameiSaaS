@@ -1,4 +1,5 @@
 import { ApiError, apiRequest, authError, type Account, type Session } from './auth'
+import type { WorkspacePermissions } from './workspace'
 
 export interface TenantLoginInput {
   tenantCode: string
@@ -6,9 +7,26 @@ export interface TenantLoginInput {
   password: string
 }
 
+export interface TenantContext {
+  id: string
+  code: string
+  name: string
+  status: string
+}
+
+export interface TenantAccessResponse {
+  account: Account
+  tenant: TenantContext
+  permissions: WorkspacePermissions
+  visibleScopes: {
+    organizationId: string
+    storeId: string | null
+    departmentId: string | null
+  }[]
+}
+
 export interface InvitationVerification {
-  tenantCode: string
-  tenantName: string
+  tenant: TenantContext
   username: string
   displayName: string
   expiresAt: string
@@ -43,8 +61,8 @@ function post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
 }
 
 export const tenantAuth = {
-  login: (input: TenantLoginInput) => post<{ account: Account }>('/login', input),
-  me: (signal?: AbortSignal) => apiRequest<{ account: Account }>('/tenant/auth/me', { signal }),
+  login: (input: TenantLoginInput) => post<TenantAccessResponse>('/login', input),
+  me: (signal?: AbortSignal) => apiRequest<TenantAccessResponse>('/tenant/auth/me', { signal }),
   sessions: (signal?: AbortSignal) => apiRequest<{ items: Session[] }>('/tenant/auth/sessions', { signal }),
   revoke: (id: string, reason: string) =>
     post<void>('/sessions/' + encodeURIComponent(id) + '/revoke', { reason }),
@@ -52,7 +70,7 @@ export const tenantAuth = {
   verifyInvitation: (token: string, signal?: AbortSignal) =>
     post<InvitationVerification>('/invitations/verify', { token }, signal),
   activate: (token: string, password: string) =>
-    post<{ account: Account }>('/invitations/activate', { token, password }),
+    post<TenantAccessResponse>('/invitations/activate', { token, password }),
 }
 
 export function accessError(error: unknown): string {
