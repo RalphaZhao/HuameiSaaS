@@ -1,7 +1,7 @@
 import { ApiError, apiBlobRequest, apiRequest } from './auth'
 import type { GovernanceAudience } from './security'
 
-export type AuditOutcome = 'success' | 'failed' | 'denied'
+export type AuditOutcome = 'success' | 'failed' | 'denied' | 'rejected' | 'unknown'
 export type SnapshotStatus = 'complete' | 'partial' | 'missing' | 'unavailable' | 'available'
 export type ExportStatus = 'pending' | 'running' | 'ready' | 'downloaded' | 'failed' | 'expired' | 'revoked'
 
@@ -52,7 +52,8 @@ export interface AuditFilters {
   actor: string
   target: string
   snapshotStatus: SnapshotStatus | ''
-  version: string
+  roleVersion: string
+  policyVersion: string
   page: number
   pageSize: number
 }
@@ -63,18 +64,23 @@ export interface AuditList {
   page: number
   pageSize: number
   permissions: { canRead: boolean; canExport: boolean }
+  permissionEnvelope: boolean
 }
 
 function auditBase(audience: GovernanceAudience): string {
-  return audience === 'tenant' ? '/tenant/audit-logs' : '/platform/audit-logs'
+  return audience === 'tenant' ? '/tenant/audit-events' : '/platform/audit-events'
 }
 
 export const auditApi = {
   list: async (audience: GovernanceAudience, filters: AuditFilters, signal?: AbortSignal): Promise<AuditList> => {
     const params = new URLSearchParams({ page: String(filters.page), pageSize: String(filters.pageSize) })
-    for (const key of ['from', 'to', 'action', 'outcome', 'actor', 'target', 'snapshotStatus', 'version'] as const) {
+    for (const key of ['action', 'outcome', 'actor', 'target', 'snapshotStatus'] as const) {
       if (filters[key]) params.set(key, filters[key])
     }
+    if (filters.from) params.set('startAt', filters.from)
+    if (filters.to) params.set('endAt', filters.to)
+    if (filters.roleVersion) params.set('roleVersion', filters.roleVersion)
+    if (filters.policyVersion) params.set('policyVersion', filters.policyVersion)
     return normalizeAuditList(await apiRequest<unknown>(auditBase(audience) + '?' + params.toString(), { signal }))
   },
   detail: async (audience: GovernanceAudience, id: string, signal?: AbortSignal): Promise<AuditDetail> =>
@@ -93,11 +99,6 @@ export interface ExportTask {
   maxDownloads: number
 }
 
-export interface ExportTaskList {
-  items: ExportTask[]
-  permissions: { canGenerate: boolean; canDownload: boolean; canRevoke: boolean }
-}
-
 export interface ExportContext {
   audience: GovernanceAudience
   tenantId?: string
@@ -105,23 +106,26 @@ export interface ExportContext {
 }
 
 function exportBase(context: ExportContext): string {
-  if (context.kind === 'members') {
-    return context.audience === 'tenant'
-      ? '/tenant/members/exports'
-      : '/platform/tenants/' + encodeURIComponent(context.tenantId ?? '') + '/members/exports'
-  }
-  return auditBase(context.audience) + '/exports'
+  return context.audience === 'tenant' ? '/tenant/exports' : '/platform/exports'
+}
+
+function exportCreatePath(context: ExportContext): string {
+  return exportBase(context) + (context.kind === 'members' ? '/member-directory' : '/audit-events')
 }
 
 export const exportApi = {
-  list: async (context: ExportContext, signal?: AbortSignal): Promise<ExportTaskList> =>
-    normalizeExportList(await apiRequest<unknown>(exportBase(context), { signal })),
-  create: async (context: ExportContext): Promise<ExportTask> => {
-    const data = await apiRequest<unknown>(exportBase(context), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  create: async (context: ExportContext, idempotencyKey: string): Promise<ExportTask> => {
+    const data = await apiRequest<unknown>(exportCreatePath(context), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+      body: '{}',
     })
     return normalizeExportTask(data)
   },
+  detail: async (context: ExportContext, id: string, signal?: AbortSignal): Promise<ExportTask> =>
+    normalizeExportTask(await apiRequest<unknown>(
+      exportBase(context) + '/' + encodeURIComponent(id), { signal },
+    )),
   revoke: async (context: ExportContext, id: string, reason: string): Promise<ExportTask> => {
     const data = await apiRequest<unknown>(exportBase(context) + '/' + encodeURIComponent(id) + '/revoke', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }),
@@ -129,7 +133,11 @@ export const exportApi = {
     return normalizeExportTask(data)
   },
   download: (context: ExportContext, id: string): Promise<Blob> =>
-    apiBlobRequest(exportBase(context) + '/' + encodeURIComponent(id) + '/download'),
+    apiBlobRequest(exportBase(context) + '/' + encodeURIComponent(id) + '/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: window.location.origin },
+      body: '{}',
+    }),
 }
 
 export const exportStatusLabels: Record<ExportStatus, string> = {
@@ -154,6 +162,7 @@ function normalizeAuditList(value: unknown): AuditList {
       canRead: booleanValue(permissionRecord.canRead, true),
       canExport: booleanValue(permissionRecord.canExport, false),
     },
+    permissionEnvelope: record.permissions !== undefined,
   }
 }
 
@@ -166,7 +175,8 @@ function normalizeAuditRecord(value: unknown): AuditRecord {
     occurredAt: stringValue(record.occurredAt) ?? stringValue(record.happenedAt)
       ?? stringValue(record.happened_at) ?? '',
     action: stringValue(record.action) ?? '未知操作',
-    outcome: outcome === 'failed' || outcome === 'denied' ? outcome : 'success',
+    outcome: outcome === 'success' || outcome === 'failed' || outcome === 'denied' || outcome === 'rejected'
+      ? outcome : 'unknown',
     actorName: stringValue(record.actorName) ?? stringValue(record.actor_name) ?? null,
     actorType: stringValue(record.actorType) ?? stringValue(record.actor_type) ?? 'system',
     targetType: stringValue(record.targetType) ?? stringValue(record.target_type) ?? 'resource',
@@ -200,6 +210,9 @@ function normalizeAuditDetail(value: unknown): AuditDetail {
 }
 
 function normalizeRoleVersion(value: unknown): RoleVersionSnapshot {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return { roleId: 'role-version-' + value, version: value }
+  }
   const record = objectValue(value)
   return {
     roleId: stringValue(record.roleId) ?? stringValue(record.role_id) ?? '',
@@ -224,19 +237,6 @@ function normalizeAuthorizationPeriod(value: unknown): AuditDetail['authorizatio
   const startsAt = stringValue(record.startsAt) ?? stringValue(record.starts_at)
   const endsAt = stringValue(record.endsAt) ?? stringValue(record.ends_at)
   return startsAt && endsAt ? { startsAt, endsAt } : null
-}
-
-function normalizeExportList(value: unknown): ExportTaskList {
-  const record = objectValue(value)
-  const permissionRecord = objectValue(record.permissions)
-  return {
-    items: Array.isArray(record.items) ? record.items.map(normalizeExportTask) : [],
-    permissions: {
-      canGenerate: booleanValue(permissionRecord.canGenerate, false),
-      canDownload: booleanValue(permissionRecord.canDownload, false),
-      canRevoke: booleanValue(permissionRecord.canRevoke, false),
-    },
-  }
 }
 
 function normalizeExportTask(value: unknown): ExportTask {

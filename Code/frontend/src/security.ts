@@ -32,6 +32,7 @@ export interface SecurityPolicyPermissions {
 export interface SecurityPolicyResponse {
   policy: SecurityPolicy
   permissions: SecurityPolicyPermissions
+  permissionEnvelope: boolean
 }
 
 export type SecurityPolicyInput = Omit<SecurityPolicy, 'version' | 'id' | 'scopeKind' | 'tenantId' | 'updatedBy' | 'updatedAt'> & { version: number }
@@ -66,20 +67,18 @@ export interface RecoveryCapabilities {
 }
 
 export const recoveryApi = {
-  request: (audience: GovernanceAudience, tenantCode: string, username: string) => {
-    const path = audience === 'tenant' ? '/tenant/auth/password-recovery/request' : '/auth/password-recovery/request'
-    return write<RecoveryRequest>(path, 'POST', audience === 'tenant'
+  request: (audience: GovernanceAudience, tenantCode: string, username: string) =>
+    write<RecoveryRequest>('/auth/recovery/requests', 'POST', audience === 'tenant'
       ? { scope: 'tenant', tenantCode, username }
-      : { scope: 'platform', username })
+      : { scope: 'platform', username }),
+  reset: (_audience: GovernanceAudience, token: string, newPassword: string) =>
+    write<void>('/auth/recovery/complete', 'POST', { token, newPassword }),
+  capabilities: (audience: GovernanceAudience, tenantCode = '', signal?: AbortSignal) => {
+    const query = new URLSearchParams()
+    if (audience === 'tenant' && tenantCode.trim()) query.set('tenantCode', tenantCode.trim())
+    const suffix = query.toString() ? '?' + query.toString() : ''
+    return apiRequest<RecoveryCapabilities>('/auth/recovery/capabilities' + suffix, { signal })
   },
-  reset: (audience: GovernanceAudience, token: string, newPassword: string) => {
-    const path = audience === 'tenant' ? '/tenant/auth/password-recovery/reset' : '/auth/password-recovery/reset'
-    return write<void>(path, 'POST', { token, newPassword })
-  },
-  capabilities: (audience: GovernanceAudience, signal?: AbortSignal) =>
-    apiRequest<RecoveryCapabilities>(audience === 'tenant'
-      ? '/tenant/auth/password-recovery/capabilities'
-      : '/auth/password-recovery/capabilities', { signal }),
 }
 
 export interface ReauthChallenge {
@@ -96,15 +95,10 @@ export interface ReauthProof {
 }
 
 export const reauthApi = {
-  createChallenge: async (audience: GovernanceAudience, target: ReauthRequestContext | string) => {
-    const request = typeof target === 'string'
-      ? { action: target, resourceType: 'resource', resourceId: 'current' }
-      : target
-    const data = await write<unknown>(audience === 'tenant'
-      ? '/tenant/auth/reauth/challenges'
-      : '/auth/reauth/challenges', 'POST', {
-      surface: audience,
-      action: request.action,
+  createChallenge: async (_audience: GovernanceAudience, request: ReauthRequestContext) => {
+    const data = await write<unknown>('/auth/reauth/challenges', 'POST', {
+      surface: request.surface,
+      action: request.actionCode,
       resourceType: request.resourceType,
       resourceId: request.resourceId,
       resourceVersion: request.resourceVersion ?? null,
@@ -112,7 +106,8 @@ export const reauthApi = {
     return normalizeChallenge(data)
   },
   verify: (audience: GovernanceAudience, challengeId: string, password: string) => write<ReauthProof>(
-    audience === 'tenant' ? '/tenant/auth/reauth/verify' : '/auth/reauth/verify',
+    (audience === 'tenant' ? '/auth/reauth/challenges/' : '/auth/reauth/challenges/')
+      + encodeURIComponent(challengeId) + '/verify',
     'POST', { challengeId, password },
   ),
 }
@@ -148,8 +143,8 @@ export function managedSessionApi(audience: GovernanceAudience, subjectId: strin
   const base = managedSessionBase(audience, subjectId, tenantId)
   return {
     sessions: (signal?: AbortSignal) => apiRequest<ManagedSessionsResponse>(base, { signal }),
-    revoke: (id, reason) => write<void>(base + '/revoke', 'POST', { sessionId: id, reason }),
-    revokeAll: (reason) => write<void>(base + '/revoke', 'POST', { sessionId: null, reason }),
+    revoke: (id, reason) => write<void>(base + '/' + encodeURIComponent(id) + '/revoke', 'POST', { reason }),
+    revokeAll: (reason) => write<void>(base + '/revoke-all', 'POST', { reason }),
   }
 }
 
@@ -226,6 +221,7 @@ function normalizePolicyResponse(value: unknown): SecurityPolicyResponse {
       canRead: booleanValue(permissions.canRead, true),
       canEdit: booleanValue(permissions.canEdit, false),
     },
+    permissionEnvelope: root.permissions !== undefined,
   }
 }
 
@@ -264,7 +260,7 @@ function normalizeChallenge(value: unknown): ReauthChallenge {
     expiresAt: stringValue(record.expiresAt) ?? '',
     proofExpiresAt: stringValue(record.proofExpiresAt),
     maxAttempts: numberValue(record.maxAttempts) ?? 5,
-    status: stringValue(record.status) as ReauthChallenge['status'],
+    status: normalizeChallengeStatus(stringValue(record.status)),
   }
 }
 
@@ -290,4 +286,9 @@ function numberValue(value: unknown): number | undefined {
 
 function booleanValue(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
+}
+
+function normalizeChallengeStatus(value: string | undefined): ReauthChallenge['status'] {
+  return value === 'pending' || value === 'verified' || value === 'used'
+    || value === 'expired' || value === 'failed' ? value : undefined
 }

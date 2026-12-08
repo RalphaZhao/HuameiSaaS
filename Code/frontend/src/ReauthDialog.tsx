@@ -22,14 +22,15 @@ export function ReauthDialog() {
   })), [])
 
   async function createChallenge(next: ReauthPrompt) {
+    if (!next.request) {
+      setPending(false)
+      setError('服务端未返回真实复核上下文，已停止自动复核，请刷新后重试。')
+      return
+    }
     setPending(true)
     setError('')
     try {
-      setChallenge(await reauthApi.createChallenge(next.domain, next.request ?? {
-        action: next.message || '高风险操作身份复核',
-        resourceType: 'resource',
-        resourceId: 'current',
-      }))
+      setChallenge(await reauthApi.createChallenge(next.domain, next.request))
     } catch (failure) {
       setError(next.domain === 'tenant' ? tenantError(failure) : accessError(failure))
     } finally {

@@ -16,7 +16,12 @@ import { tenantError } from './tenants'
 
 type PolicyForm = Omit<SecurityPolicyInput, 'version'>
 
-export function SecurityPolicyPage({ audience, onExpired }: { audience: GovernanceAudience; onExpired: () => void }) {
+export function SecurityPolicyPage({ audience, onExpired, fallbackCanRead = true, fallbackCanEdit = false }: {
+  audience: GovernanceAudience
+  onExpired: () => void
+  fallbackCanRead?: boolean
+  fallbackCanEdit?: boolean
+}) {
   const [form, setForm] = useState<PolicyForm>()
   const [version, setVersion] = useState(0)
   const [permissions, setPermissions] = useState<SecurityPolicyPermissions>({ canRead: false, canEdit: false })
@@ -34,7 +39,9 @@ export function SecurityPolicyPage({ audience, onExpired }: { audience: Governan
     securityPolicyApi.get(audience, controller.signal).then((data) => {
       setForm(toForm(data.policy))
       setVersion(data.policy.version)
-      setPermissions(data.permissions)
+      setPermissions(data.permissionEnvelope
+        ? data.permissions
+        : { canRead: fallbackCanRead, canEdit: fallbackCanEdit })
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && failure.status === 401) onExpired()
@@ -43,7 +50,7 @@ export function SecurityPolicyPage({ audience, onExpired }: { audience: Governan
       if (!controller.signal.aborted) setPending(false)
     })
     return () => controller.abort()
-  }, [audience, onExpired, revision])
+  }, [audience, fallbackCanEdit, fallbackCanRead, onExpired, revision])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -61,7 +68,7 @@ export function SecurityPolicyPage({ audience, onExpired }: { audience: Governan
       const data = await securityPolicyApi.update(audience, { ...form, version })
       setForm(toForm(data.policy))
       setVersion(data.policy.version)
-      setPermissions(data.permissions)
+      if (data.permissionEnvelope) setPermissions(data.permissions)
       setNotice('安全策略已保存。高风险变更如触发复核，已完成身份验证。')
     } catch (failure) {
       setConflict(failure instanceof ApiError && (

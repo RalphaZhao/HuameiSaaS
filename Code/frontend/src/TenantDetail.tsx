@@ -381,7 +381,8 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
 function MemberPanel({ detail, workspace, onExpired }: { detail: TenantDetailData; workspace: TenantWorkspace; onExpired: () => void }) {
   return (
     <MemberManagement scope={{ kind: 'platform', tenantId: detail.tenant.id }} visibleScopes={platformScopes(detail)}
-      onExpired={onExpired} embedded canExport={hasAction(workspace.permissions, 'tenant.member.export')}
+      onExpired={onExpired} embedded canExport={hasAction(workspace.permissions, 'tenant.audit.export')
+        || hasAction(workspace.permissions, 'platform.audit.export')}
       canManageSessions={hasAction(workspace.permissions, 'tenant.session.manage')
         || hasAction(workspace.permissions, 'platform.session.manage')} permissions={{
         canRead: workspace.permissions.canReadMembers,

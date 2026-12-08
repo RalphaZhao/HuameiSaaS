@@ -11,10 +11,13 @@ export interface ReauthPrompt {
 }
 
 export interface ReauthRequestContext {
-  action: string
+  actionCode: string
   resourceType: string
   resourceId: string
   resourceVersion?: number
+  surface: AuthDomain
+  method: string
+  path: string
 }
 
 type ReauthHandler = (prompt: ReauthPrompt) => Promise<string>
@@ -105,12 +108,13 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   if (!response.ok) {
     const data: unknown = await response.json().catch(() => null)
     const error = apiError(response, data)
-    if (shouldReauth(response.status, error.code, path)) {
+    const reauth = reauthContextFromDetails(error.details)
+    if (reauth && shouldReauth(response.status, error.code, path)) {
       const proof = await requestReauthProof({
         domain: path.startsWith('/tenant') ? 'tenant' : 'platform',
         message: error.message,
         details: error.details,
-        request: reauthContext(path, options, error.details),
+        request: reauth,
       })
       const headers = new Headers(options.headers)
       headers.set('X-Reauth-Proof', proof)
@@ -143,12 +147,13 @@ export async function apiBlobRequest(path: string, options: RequestInit = {}): P
   if (!response.ok) {
     const data: unknown = await response.json().catch(() => null)
     let error = apiError(response, data)
-    if (shouldReauth(response.status, error.code, path)) {
+    const reauth = reauthContextFromDetails(error.details)
+    if (reauth && shouldReauth(response.status, error.code, path)) {
       const proof = await requestReauthProof({
         domain: path.startsWith('/tenant') ? 'tenant' : 'platform',
         message: error.message,
         details: error.details,
-        request: reauthContext(path, options, error.details),
+        request: reauth,
       })
       const headers = new Headers(options.headers)
       headers.set('X-Reauth-Proof', proof)
@@ -199,40 +204,34 @@ function notifyAuthEpochStale(path: string, status: number, code: string | undef
   }
 }
 
-function reauthContext(path: string, options: RequestInit, details: unknown): ReauthRequestContext {
-  const method = (options.method ?? 'GET').toUpperCase()
-  const segments = path.split('?')[0].split('/').filter(Boolean)
-  const resourceId = segments.at(-1) ?? 'current'
-  const body = typeof options.body === 'string' ? parseBody(options.body) : undefined
-  const detailsObject = details && typeof details === 'object' ? details as Record<string, unknown> : undefined
-  const resourceVersion = numberField(detailsObject, 'resourceVersion')
-    ?? numberField(detailsObject, 'version')
-    ?? numberField(body, 'version')
+function reauthContextFromDetails(details: unknown): ReauthRequestContext | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const root = details as Record<string, unknown>
+  const nested = root.reauth
+  if (!nested || typeof nested !== 'object') return undefined
+  const value = nested as Record<string, unknown>
+  const actionCode = stringValue(value.actionCode)
+  const resourceType = stringValue(value.resourceType)
+  const resourceId = stringValue(value.resourceId)
+  const surface = value.surface === 'tenant' ? 'tenant' : value.surface === 'platform' ? 'platform' : undefined
+  if (!actionCode || !resourceType || !resourceId || !surface) return undefined
   return {
-    action: (stringField(detailsObject, 'action') ?? `${method} ${path.split('?')[0]}`).slice(0, 100),
-    resourceType: (stringField(detailsObject, 'resourceType') ?? segments[segments.length - 2] ?? segments[0] ?? 'resource').slice(0, 64),
-    resourceId: (stringField(detailsObject, 'resourceId') ?? resourceId).slice(0, 128),
-    resourceVersion,
+    actionCode,
+    resourceType,
+    resourceId,
+    resourceVersion: numberValue(value.resourceVersion),
+    surface,
+    method: stringValue(value.method) ?? '',
+    path: stringValue(value.path) ?? '',
   }
 }
 
-function parseBody(body: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(body)
-    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : undefined
-  } catch {
-    return undefined
-  }
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
 }
 
-function numberField(value: Record<string, unknown> | undefined, key: string): number | undefined {
-  const field = value?.[key]
-  return typeof field === 'number' && Number.isFinite(field) ? field : undefined
-}
-
-function stringField(value: Record<string, unknown> | undefined, key: string): string | undefined {
-  const field = value?.[key]
-  return typeof field === 'string' ? field : undefined
+function numberValue(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {

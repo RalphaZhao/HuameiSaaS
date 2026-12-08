@@ -239,8 +239,12 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
         canManageSessions={platformActions.includes('platform.session.manage')} />}
       {current.name === 'platform-roles' && <RolesPage onExpired={onExpired} />}
       {current.name === 'platform-effective-permissions' && <PlatformEffectivePermissionsPage onExpired={onExpired} />}
-      {current.name === 'platform-security' && <SecurityPolicyPage audience="platform" onExpired={onExpired} />}
-      {current.name === 'platform-audit' && <AuditPage audience="platform" onExpired={onExpired} />}
+      {current.name === 'platform-security' && <SecurityPolicyPage audience="platform" onExpired={onExpired}
+        fallbackCanRead={platformActions.includes('platform.security.policy.read')}
+        fallbackCanEdit={platformActions.includes('platform.security.policy.manage')} />}
+      {current.name === 'platform-audit' && <AuditPage audience="platform" onExpired={onExpired}
+        fallbackCanRead={platformActions.includes('platform.audit.read')}
+        fallbackCanExport={platformActions.includes('platform.audit.export')} />}
       {current.name === 'platform-overview' && (
         <OverviewPage audience="platform" account={account} quickLinks={quickLinks} onExpired={onExpired} />
       )}
@@ -345,14 +349,18 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'tenant-roles' && (
         <RolesPage context="tenant" tenantId={workspace.tenant.id} onExpired={onExpired} />
       )}
-      {current.name === 'tenant-security' && <SecurityPolicyPage audience="tenant" onExpired={onExpired} />}
-      {current.name === 'tenant-audit' && <AuditPage audience="tenant" onExpired={onExpired} />}
+      {current.name === 'tenant-security' && <SecurityPolicyPage audience="tenant" onExpired={onExpired}
+        fallbackCanRead={hasAction(workspace.permissions, 'tenant.security.policy.read')}
+        fallbackCanEdit={hasAction(workspace.permissions, 'tenant.security.policy.manage')} />}
+      {current.name === 'tenant-audit' && <AuditPage audience="tenant" onExpired={onExpired}
+        fallbackCanRead={hasAction(workspace.permissions, 'tenant.audit.read')}
+        fallbackCanExport={hasAction(workspace.permissions, 'tenant.audit.export')} />}
       {current.name === 'tenant-effective-permissions' && (
         <EffectivePermissionsPage scope={{ kind: 'tenant' }} scopeOptions={workspace.scopeOptions} onExpired={onExpired} />
       )}
       {current.name === 'tenant-members' && (
         <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={memberScopes} onExpired={onExpired}
-          canExport={hasAction(workspace.permissions, 'tenant.member.export')}
+          canExport={hasAction(workspace.permissions, 'tenant.audit.export')}
           canManageSessions={hasAction(workspace.permissions, 'tenant.session.manage')}
           permissions={{
             canRead: workspace.permissions.canReadMembers,

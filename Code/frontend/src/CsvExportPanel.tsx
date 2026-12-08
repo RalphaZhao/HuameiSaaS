@@ -1,45 +1,50 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { accessError } from './access'
 import { ApiError } from './auth'
-import {
-  exportApi,
-  exportStatusLabels,
-  type ExportContext,
-  type ExportTask,
-  type ExportTaskList,
-} from './audit'
+import { exportApi, exportStatusLabels, type ExportContext, type ExportTask } from './audit'
+import { IdempotencyKeys } from './idempotency'
 import { tenantError } from './tenants'
 
-const initialTasks: ExportTaskList = {
-  items: [], permissions: { canGenerate: false, canDownload: false, canRevoke: false },
-}
-
-export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
+export function CsvExportPanel({
+  context,
+  canGenerate = false,
+  canDownload = canGenerate,
+  canRevoke = canGenerate,
+  onExpired,
+}: {
   context: ExportContext
   canGenerate?: boolean
+  canDownload?: boolean
+  canRevoke?: boolean
   onExpired: () => void
 }) {
-  const [tasks, setTasks] = useState<ExportTaskList>(initialTasks)
-  const [revision, setRevision] = useState(0)
+  const [tasks, setTasks] = useState<ExportTask[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [revoking, setRevoking] = useState<ExportTask>()
   const [reason, setReason] = useState('')
+  const idempotency = useRef(new IdempotencyKeys())
 
   useEffect(() => {
+    const pending = tasks.filter((task) => task.status === 'pending' || task.status === 'running')
+    if (pending.length === 0) return
     const controller = new AbortController()
-    exportApi.list(context, controller.signal).then(setTasks).catch((failure: unknown) => {
-      if (!controller.signal.aborted) setError(context.audience === 'tenant' ? tenantError(failure) : accessError(failure))
-    })
-    return () => controller.abort()
-  }, [context, revision])
-
-  useEffect(() => {
-    if (!tasks.items.some((task) => task.status === 'pending' || task.status === 'running')) return
-    const timer = window.setTimeout(() => setRevision((value) => value + 1), 2000)
-    return () => window.clearTimeout(timer)
-  }, [tasks])
+    const timer = window.setTimeout(() => {
+      Promise.all(pending.map((task) => exportApi.detail(context, task.id, controller.signal)
+        .then((updated) => ({ id: task.id, updated }))
+        .catch(() => null))).then((updates) => {
+        if (controller.signal.aborted) return
+        const values = updates.filter((item): item is { id: string; updated: ExportTask } => item !== null)
+        if (values.length === 0) return
+        setTasks((current) => current.map((task) => values.find((item) => item.id === task.id)?.updated ?? task))
+      })
+    }, 2000)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [context, onExpired, tasks])
 
   async function generate() {
     if (busy) return
@@ -47,9 +52,14 @@ export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
     setError('')
     setNotice('')
     try {
-      await exportApi.create(context)
+      const body = { kind: context.kind, tenantId: context.tenantId ?? null }
+      const key = idempotency.current.keyFor({
+        operation: context.audience + '.export.generate', resourceId: context.tenantId ?? context.kind,
+      }, body)
+      const task = await exportApi.create(context, key)
+      idempotency.current.clear()
+      setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)])
       setNotice('导出任务已创建，系统将自动刷新生成状态。')
-      setRevision((value) => value + 1)
     } catch (failure) {
       setError(context.audience === 'tenant' ? tenantError(failure) : accessError(failure))
     } finally {
@@ -69,8 +79,10 @@ export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
       anchor.download = `${context.kind === 'members' ? '成员目录' : '操作记录'}.csv`
       anchor.click()
       URL.revokeObjectURL(href)
+      setTasks((current) => current.map((item) => item.id === task.id ? {
+        ...item, status: 'downloaded', downloadCount: item.downloadCount + 1, downloadAvailable: false,
+      } : item))
       setNotice('CSV 文件已开始下载。')
-      setRevision((value) => value + 1)
     } catch (failure) {
       setError(context.audience === 'tenant' ? tenantError(failure) : accessError(failure))
     } finally {
@@ -89,11 +101,11 @@ export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
     setBusy(true)
     setError('')
     try {
-      await exportApi.revoke(context, revoking.id, submittedReason)
+      const updated = await exportApi.revoke(context, revoking.id, submittedReason)
+      setTasks((current) => current.map((task) => task.id === updated.id ? updated : task))
       setRevoking(undefined)
       setReason('')
       setNotice('导出任务已撤销。')
-      setRevision((value) => value + 1)
     } catch (failure) {
       setError(context.audience === 'tenant' ? tenantError(failure) : accessError(failure))
     } finally {
@@ -101,18 +113,19 @@ export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
     }
   }
 
-  const generateAllowed = canGenerate && tasks.permissions.canGenerate
   return <section className="detail-section csv-export-panel" aria-labelledby="csv-export-heading">
-    <div className="section-heading"><div><h3 id="csv-export-heading">CSV 导出</h3><p>生成和下载均重新校验权限，敏感路径不会展示。</p></div>
-      {generateAllowed && <button className="primary-button" disabled={busy} onClick={generate}>{busy ? '正在提交' : '生成 CSV'}</button>}</div>
-    {tasks.items.length === 0 ? <p className="empty-inline">暂无导出任务。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
+    <div className="section-heading"><div><h3 id="csv-export-heading">CSV 导出</h3>
+      <p>任务仅在本会话创建；生成和下载均重新校验权限与身份，私有存储路径不会展示。</p></div>
+      {canGenerate && <button className="primary-button" disabled={busy} onClick={generate}>{busy ? '正在提交' : '生成 CSV'}</button>}
+    </div>
+    {tasks.length === 0 ? <p className="empty-inline">本会话尚未创建导出任务。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
       <thead><tr><th>类型</th><th>状态</th><th>创建时间</th><th>到期时间</th><th>操作</th></tr></thead>
-      <tbody>{tasks.items.map((task) => <tr key={task.id}>
+      <tbody>{tasks.map((task) => <tr key={task.id}>
         <td>{task.kind === 'members' ? '成员目录' : '操作记录'}</td><td>{exportStatusLabels[task.status]}</td>
         <td>{formatDate(task.createdAt)}</td><td>{formatDate(task.expiresAt)}</td>
-        <td className="table-actions">{task.status === 'ready' && task.downloadAvailable && tasks.permissions.canDownload &&
+        <td className="table-actions">{task.status === 'ready' && task.downloadAvailable && canDownload &&
           <button className="quiet-button" disabled={busy} onClick={() => download(task)}>下载</button>}
-          {tasks.permissions.canRevoke && task.status !== 'expired' && task.status !== 'revoked' &&
+          {canRevoke && task.status !== 'expired' && task.status !== 'revoked' && task.status !== 'downloaded' &&
             <button className="quiet-button" disabled={busy} onClick={() => { setRevoking(task); setReason(''); setError('') }}>撤销</button>}</td>
       </tr>)}</tbody>
     </table></div>}

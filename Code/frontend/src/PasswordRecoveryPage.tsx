@@ -13,13 +13,22 @@ export function PasswordRecoveryPage({ audience }: { audience: GovernanceAudienc
 
   useEffect(() => {
     const controller = new AbortController()
-    recoveryApi.capabilities(audience, controller.signal).then((capability) => {
-      if (!capability.enabled) setDisabled(true)
-    }).catch(() => {
-      // 能力接口不可用时仍提交统一请求，避免因探测接口差异泄露账号状态。
-    })
-    return () => controller.abort()
-  }, [audience])
+    if (audience === 'tenant' && !tenantCode.trim()) {
+      setDisabled(false)
+      return () => controller.abort()
+    }
+    const timer = window.setTimeout(() => {
+      recoveryApi.capabilities(audience, tenantCode.trim(), controller.signal).then((capability) => {
+        setDisabled(!capability.enabled)
+      }).catch(() => {
+        // 能力接口不可用时仍提交统一请求，避免因探测接口差异泄露账号状态。
+      })
+    }, audience === 'tenant' ? 250 : 0)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [audience, tenantCode])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -28,6 +37,11 @@ export function PasswordRecoveryPage({ audience }: { audience: GovernanceAudienc
     setError('')
     setMessage('')
     try {
+      const capability = await recoveryApi.capabilities(audience, tenantCode.trim())
+      if (!capability.enabled) {
+        setDisabled(true)
+        return
+      }
       await recoveryApi.request(audience, tenantCode.trim(), username.trim())
       setMessage('如果账号信息匹配，系统将按当前安全策略发送密码找回说明。')
     } catch (failure: unknown) {

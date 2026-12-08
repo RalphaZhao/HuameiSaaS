@@ -16,12 +16,15 @@ const pageSize = 20
 const initialList: AuditList = {
   items: [], total: 0, page: 1, pageSize,
   permissions: { canRead: false, canExport: false },
+  permissionEnvelope: false,
 }
 const emptyFilters: AuditFilters = {
   from: '', to: '', action: '', outcome: '', actor: '', target: '',
-  snapshotStatus: '', version: '', page: 1, pageSize,
+  snapshotStatus: '', roleVersion: '', policyVersion: '', page: 1, pageSize,
 }
-const outcomeLabels: Record<AuditOutcome, string> = { success: '成功', failed: '失败', denied: '拒绝' }
+const outcomeLabels: Record<AuditOutcome, string> = {
+  success: '成功', failed: '失败', denied: '拒绝', rejected: '已拒绝', unknown: '未知结果',
+}
 const actorTypeLabels: Record<string, string> = {
   platform: '平台账号', platform_account: '平台账号', tenant: '租户成员', tenant_member: '租户成员', system: '系统',
 }
@@ -33,7 +36,12 @@ const snapshotLabels: Record<SnapshotStatus, string> = {
   unavailable: '无权查看快照', available: '快照可用',
 }
 
-export function AuditPage({ audience, onExpired }: { audience: GovernanceAudience; onExpired: () => void }) {
+export function AuditPage({ audience, onExpired, fallbackCanRead = true, fallbackCanExport = false }: {
+  audience: GovernanceAudience
+  onExpired: () => void
+  fallbackCanRead?: boolean
+  fallbackCanExport?: boolean
+}) {
   const [filters, setFilters] = useState<AuditFilters>(emptyFilters)
   const [draft, setDraft] = useState<AuditFilters>(emptyFilters)
   const [result, setResult] = useState<AuditList>(initialList)
@@ -47,7 +55,11 @@ export function AuditPage({ audience, onExpired }: { audience: GovernanceAudienc
     const controller = new AbortController()
     setPending(true)
     setError('')
-    auditApi.list(audience, filters, controller.signal).then(setResult).catch((failure: unknown) => {
+    auditApi.list(audience, filters, controller.signal).then((data) => {
+      setResult(data.permissionEnvelope ? data : {
+        ...data, permissions: { canRead: fallbackCanRead, canExport: fallbackCanExport },
+      })
+    }).catch((failure: unknown) => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && failure.status === 401) onExpired()
       else setError(auditError(failure))
@@ -55,7 +67,7 @@ export function AuditPage({ audience, onExpired }: { audience: GovernanceAudienc
       if (!controller.signal.aborted) setPending(false)
     })
     return () => controller.abort()
-  }, [audience, filters, onExpired, revision])
+  }, [audience, fallbackCanExport, fallbackCanRead, filters, onExpired, revision])
 
   function update<K extends keyof AuditFilters>(key: K, value: AuditFilters[K]) {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -88,7 +100,8 @@ export function AuditPage({ audience, onExpired }: { audience: GovernanceAudienc
       <label>结束时间<input type="datetime-local" value={draft.to} onChange={(event) => update('to', event.target.value)} /></label>
       <label>动作<input value={draft.action} onChange={(event) => update('action', event.target.value)} /></label>
       <label>结果<select value={draft.outcome} onChange={(event) => update('outcome', event.target.value as AuditOutcome | '')}>
-        <option value="">全部结果</option><option value="success">成功</option><option value="failed">失败</option><option value="denied">拒绝</option>
+        <option value="">全部结果</option><option value="success">成功</option><option value="failed">失败</option>
+        <option value="denied">拒绝</option><option value="rejected">已拒绝</option><option value="unknown">未知结果</option>
       </select></label>
       <label>执行人<input value={draft.actor} onChange={(event) => update('actor', event.target.value)} /></label>
       <label>对象<input value={draft.target} onChange={(event) => update('target', event.target.value)} /></label>
@@ -96,7 +109,8 @@ export function AuditPage({ audience, onExpired }: { audience: GovernanceAudienc
         <option value="">全部快照</option><option value="complete">完整</option><option value="partial">部分缺失</option>
         <option value="missing">历史缺失</option><option value="unavailable">无权查看</option>
       </select></label>
-      <label>版本<input type="number" min={1} value={draft.version} onChange={(event) => update('version', event.target.value)} /></label>
+      <label>角色版本<input type="number" min={0} value={draft.roleVersion} onChange={(event) => update('roleVersion', event.target.value)} /></label>
+      <label>策略版本<input type="number" min={0} value={draft.policyVersion} onChange={(event) => update('policyVersion', event.target.value)} /></label>
       <div className="filter-actions"><button className="primary-button" disabled={pending}>查询</button>
         <button type="button" className="quiet-button" onClick={() => { setDraft(emptyFilters); setFilters(emptyFilters) }}>重置</button></div>
     </form>
@@ -121,7 +135,8 @@ export function AuditPage({ audience, onExpired }: { audience: GovernanceAudienc
     </div></div>}
     {detailPending && <p role="status">正在加载审计详情</p>}
     {detail && <AuditDetailPanel detail={detail} onClose={() => setDetail(undefined)} />}
-    {result.permissions.canRead && result.permissions.canExport && <CsvExportPanel context={{ audience, kind: 'audit' }} canGenerate onExpired={onExpired} />}
+    {result.permissions.canRead && result.permissions.canExport && <CsvExportPanel context={{ audience, kind: 'audit' }}
+      canGenerate canDownload canRevoke onExpired={onExpired} />}
   </section>
 }
 
