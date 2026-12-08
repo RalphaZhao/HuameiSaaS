@@ -14,6 +14,11 @@ export const groups = [
     icon: 'grid',
     pages: [{ path: '/sessions', title: '登录会话', name: 'sessions' }],
   },
+  {
+    name: '租户管理',
+    icon: 'grid',
+    pages: [{ path: '/tenants', title: '入驻租户', name: 'tenants' }],
+  },
 ] as const
 
 export type Page = (typeof groups)[number]['pages'][number]
