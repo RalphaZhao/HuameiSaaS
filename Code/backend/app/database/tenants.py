@@ -228,6 +228,24 @@ class TenantRepository:
         )
         return rows, int(total_row["total"] if total_row else 0)
 
+    def platform_overview(self, account_id: str, now: datetime) -> dict:
+        row = self._one(
+            "SELECT COUNT(*) AS tenants, "
+            "COALESCE(SUM(t.status = 'trial'), 0) AS trial_tenants, "
+            "COALESCE(SUM(t.status = 'active'), 0) AS active_tenants, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_organizations AS organization "
+            "WHERE organization.tenant_id = t.id AND organization.status = 'active')), 0) AS organizations, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_stores AS store_row "
+            "WHERE store_row.tenant_id = t.id AND store_row.status = 'active')), 0) AS stores, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_departments AS department "
+            "WHERE department.tenant_id = t.id AND department.status = 'active')), 0) AS departments, "
+            "COALESCE(SUM((SELECT COUNT(*) FROM tenant_members AS member "
+            "WHERE member.tenant_id = t.id AND member.status = 'active')), 0) AS members "
+            f"FROM tenants AS t WHERE {_VISIBLE_TENANT}",
+            {"account_id": account_id, "now": now},
+        )
+        return row
+
     def list_organizations(self, tenant_id: str) -> list[dict]:
         return self._all(
             "SELECT id, code, name, status, version FROM tenant_organizations "

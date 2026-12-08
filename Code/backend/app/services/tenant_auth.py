@@ -189,6 +189,11 @@ class TenantAuthService:
                 repository = TenantAuthRepository(connection)
                 row = repository.find_invitation_by_hash(_digest(data.token))
                 _validate_invitation(row)
+                if not _password_policy_valid(data.password):
+                    raise AccessError(
+                        422, "PASSWORD_POLICY",
+                        "密码需为12至128个字符，且包含大小写字母、数字、符号中的至少三类",
+                    )
                 now = now_utc()
                 repository.activate_invitation(
                     row["id"], row["tenant_id"], row["member_id"], PASSWORDS.hash(data.password), now,
@@ -223,13 +228,15 @@ class TenantAuthService:
             raise
 
     @classmethod
-    def require_session(cls, repository: TenantAuthRepository, token: str | None) -> AccessContext:
+    def require_session(
+        cls, repository: TenantAuthRepository, token: str | None, *, touch: bool = True,
+    ) -> AccessContext:
         if not token or not _TOKEN_PATTERN.fullmatch(token):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         owner = repository.find_session_owner(_digest(token))
         if owner is None:
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-        member = repository.lock_member(owner["tenant_id"], owner["member_id"])
+        member = repository.find_session_member(owner["tenant_id"], owner["member_id"])
         if member is None or member["status"] != "active":
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
         now = now_utc()
@@ -244,7 +251,8 @@ class TenantAuthService:
             or session["last_seen_at"] <= now - IDLE_TIMEOUT
         ):
             raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
-        repository.touch_session(session["id"], now)
+        if touch:
+            repository.touch_session(session["id"], now)
         actions = frozenset(repository.resolve_actions(owner["tenant_id"], owner["member_id"], now))
         scopes = tuple(visible_scope_models(
             repository.visible_scopes(owner["tenant_id"], owner["member_id"], now),
@@ -294,6 +302,16 @@ def _validate_invitation(row: dict | None) -> None:
         raise AccessError(409, "INVITATION_USED", "邀请已使用")
     if row["tenant_status"] not in _VALID_TENANT_STATUSES:
         raise AccessError(404, "INVITATION_INVALID", "邀请无效")
+
+
+def _password_policy_valid(password: str) -> bool:
+    categories = sum((
+        any(character.islower() for character in password),
+        any(character.isupper() for character in password),
+        any(character.isdigit() for character in password),
+        any(not character.isalnum() for character in password),
+    ))
+    return 12 <= len(password) <= 128 and categories >= 3
 
 
 def _verify(password_hash: str, password: str) -> bool:

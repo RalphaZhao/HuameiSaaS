@@ -9,13 +9,15 @@ from app.services.auth import AuthService
 from app.services.tenancy_rules import PLATFORM_READ
 
 
-def resolve_tenant_actor(repository: TenantAuthRepository, token: str | None) -> ActorContext:
-    context = TenantAuthService.require_session(repository, token)
+def resolve_tenant_actor(
+    repository: TenantAuthRepository, token: str | None, *, touch: bool = True,
+) -> ActorContext:
+    context = TenantAuthService.require_session(repository, token, touch=touch)
     return ActorContext(
         actor_type="tenant", tenant_id=context.tenant_id, actor_id=context.member_id,
         account_id=None, member_id=context.member_id, actions=context.actions,
         scopes=context.scopes, unrestricted=False, username=context.username,
-        display_name=context.display_name,
+        display_name=context.display_name, session_id=context.session_id,
     )
 
 

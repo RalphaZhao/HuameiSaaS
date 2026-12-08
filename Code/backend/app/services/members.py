@@ -31,8 +31,11 @@ from app.services.access import (
     record_failure,
     require_action,
     scope_allows_department,
+    scope_allows_department_manage,
     scope_allows_organization,
+    scope_allows_organization_manage,
     scope_allows_store,
+    scope_allows_store_manage,
     utc,
 )
 from app.services.actors import resolve_platform_actor, resolve_tenant_actor
@@ -127,9 +130,7 @@ class MemberService:
                 member_id, invitation_id, token_value = str(uuid4()), str(uuid4()), secrets.token_urlsafe(32)
                 username = normalize_username(data.username)
                 provider = self._delivery.provider_name
-                delivered_at = self._delivery.deliver(
-                    tenant_id, invitation_id, username, token_value, provider,
-                )
+                invitation_expires_at = now + INVITATION_LIFETIME
                 repository.create_member(
                     member_id, tenant_id, username, data.display_name.strip(), data.contact.strip(), now,
                 )
@@ -141,7 +142,7 @@ class MemberService:
                 )
                 repository.create_invitation(
                     invitation_id, tenant_id, member_id, _digest(token_value),
-                    now + INVITATION_LIFETIME, delivered_at, provider, now,
+                    invitation_expires_at, now,
                 )
                 row = repository.find_member(tenant_id, member_id)
                 scopes = self._scope_models(repository.member_scopes(tenant_id, member_id, now))
@@ -157,7 +158,17 @@ class MemberService:
                 repository.complete_idempotency(
                     record["id"], 201, result.model_dump(mode="json", by_alias=True), now,
                 )
-                return result, False
+            delivered_at = self._deliver_after_commit(
+                tenant_id, invitation_id, username, token_value, provider,
+                invitation_expires_at, request_id, actor,
+            )
+            delivered_result = result.model_copy(update={
+                "invitation": InvitationView(
+                    id=invitation_id, status="pending", expires_at=utc(invitation_expires_at),
+                    delivered_at=utc(delivered_at), delivery_provider=provider,
+                )
+            })
+            return delivered_result, False
         except AccessError as error:
             if actor:
                 record_failure(
@@ -230,10 +241,15 @@ class MemberService:
         before = None
         try:
             with self._database.transaction() as connection:
-                actor = self._actor(connection, token, tenant_id, platform)
+                actor = self._actor(connection, token, tenant_id, platform, touch=False)
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 require_action(actor, TENANT_MEMBER_STATUS)
                 repository = TenantOperationsRepository(connection)
+                if repository.lock_tenant(tenant_id) is None:
+                    raise _not_found()
+                self._revalidate_and_touch_actor(
+                    TenantAuthRepository(connection), actor, now_utc(),
+                )
                 row = repository.find_member(tenant_id, member_id, for_update=True)
                 scopes = self._scope_models(repository.member_scopes(tenant_id, member_id, now_utc()))
                 if row is None or not self._member_visible(actor, scopes):
@@ -241,6 +257,8 @@ class MemberService:
                 before = _member_view(row, scopes).model_dump(mode="json", by_alias=True)
                 if row["version"] != data.version:
                     raise AccessError(409, "VERSION_CONFLICT", "成员资料已被更新")
+                if row["status"] == "invited" and data.status == "active":
+                    raise AccessError(409, "INVITATION_REQUIRED", "受邀成员必须通过邀请激活")
                 now = now_utc()
                 roles = repository.member_active_role_codes(tenant_id, member_id, now)
                 if data.status == "disabled" and "tenant_admin" in roles:
@@ -294,12 +312,9 @@ class MemberService:
                 now = now_utc()
                 token_value = secrets.token_urlsafe(32)
                 provider = data.delivery_provider or self._delivery.provider_name
-                delivered_at = self._delivery.deliver(
-                    tenant_id, invitation_id, row["username"], token_value, provider,
-                )
+                invitation_expires_at = now + INVITATION_LIFETIME
                 repository.renew_invitation(
-                    invitation_id, _digest(token_value), now + INVITATION_LIFETIME,
-                    delivered_at, provider, now,
+                    invitation_id, _digest(token_value), invitation_expires_at, now,
                 )
                 repository.bump_member_version(tenant_id, member_id, now)
                 updated = repository.find_member(tenant_id, member_id)
@@ -315,7 +330,16 @@ class MemberService:
                     now=now, actor_member_id=actor.member_id, actor_account_id=actor.account_id,
                     reason="RENEW",
                 )
-                return result
+            delivered_at = self._deliver_after_commit(
+                tenant_id, invitation_id, row["username"], token_value, provider,
+                invitation_expires_at, request_id, actor,
+            )
+            return result.model_copy(update={
+                "invitation": InvitationView(
+                    id=invitation_id, status="pending", expires_at=utc(invitation_expires_at),
+                    delivered_at=utc(delivered_at), delivery_provider=provider,
+                )
+            })
         except AccessError as error:
             if actor:
                 record_failure(
@@ -335,10 +359,15 @@ class MemberService:
         before = None
         try:
             with self._database.transaction() as connection:
-                actor = self._actor(connection, token, tenant_id, platform)
+                actor = self._actor(connection, token, tenant_id, platform, touch=False)
                 tenant_id = actor.tenant_id if not platform else tenant_id
                 require_action(actor, TENANT_MEMBER_SCOPE)
                 repository = TenantOperationsRepository(connection)
+                if repository.lock_tenant(tenant_id) is None:
+                    raise _not_found()
+                self._revalidate_and_touch_actor(
+                    TenantAuthRepository(connection), actor, now_utc(),
+                )
                 row = repository.find_member(tenant_id, member_id, for_update=True)
                 scopes = self._scope_models(repository.member_scopes(tenant_id, member_id, now_utc()))
                 if row is None or not self._member_visible(actor, scopes):
@@ -355,16 +384,27 @@ class MemberService:
                     str(data.department_id) if data.department_id else None,
                 )
                 now = now_utc()
-                current_admin = "tenant_admin" in repository.member_active_role_codes(
-                    tenant_id, member_id, now,
-                )
+                current_admin_grants = repository.active_admin_grants(tenant_id, member_id, now)
                 new_admin = role["code"] == "tenant_admin"
-                if current_admin and not new_admin and repository.count_other_admins(
-                    tenant_id, member_id, now,
-                ) == 0:
-                    raise AccessError(409, "LAST_ADMIN_PROTECTED", "不能移除最后一位租户管理员")
                 tenant_window = repository.tenant_access_window(tenant_id)
                 valid_until = _grant_until(data.valid_until, tenant_window["valid_until"], now)
+                new_grant = {
+                    "scope_organization_id": str(data.organization_id),
+                    "scope_store_id": str(data.store_id) if data.store_id else None,
+                    "scope_department_id": str(data.department_id) if data.department_id else None,
+                }
+                reduced = bool(current_admin_grants) and (
+                    not new_admin or not all(
+                        _grant_covers(
+                            new_grant, str(grant["scope_organization_id"]),
+                            str(grant["scope_store_id"]) if grant["scope_store_id"] else None,
+                            str(grant["scope_department_id"]) if grant["scope_department_id"] else None,
+                        ) and valid_until >= grant["valid_until"]
+                        for grant in current_admin_grants
+                    )
+                )
+                if reduced and repository.count_other_admins(tenant_id, member_id, now) == 0:
+                    raise AccessError(409, "LAST_ADMIN_PROTECTED", "不能缩窄或移除最后一位租户管理员")
                 repository.replace_grant(
                     str(uuid4()), tenant_id, member_id, str(data.role_id), str(data.organization_id),
                     str(data.store_id) if data.store_id else None,
@@ -393,10 +433,51 @@ class MemberService:
                 )
             raise
 
-    def _actor(self, connection, token: str | None, tenant_id: str, platform: bool) -> ActorContext:
+    def _revalidate_and_touch_actor(
+        self, repository: TenantAuthRepository, actor: ActorContext, now: datetime,
+    ) -> None:
+        if not actor.member_id:
+            return
+        member = repository.find_session_member(actor.tenant_id, actor.member_id)
+        if member is None or member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        if actor.session_id:
+            session = repository.find_owned_session(
+                actor.tenant_id, actor.member_id, actor.session_id,
+            )
+            if (
+                session is None or session["revoked_at"] is not None
+                or session["expires_at"] <= now
+            ):
+                raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+            repository.touch_session(actor.session_id, now)
+
+    def _deliver_after_commit(
+        self, tenant_id: str, invitation_id: str, username: str, token_value: str,
+        provider: str, expires_at: datetime, request_id: str, actor: ActorContext,
+    ) -> datetime:
+        delivered_at = self._delivery.deliver(
+            tenant_id, invitation_id, username, token_value, provider,
+        )
+        now = now_utc()
+        with self._database.transaction() as connection:
+            TenantOperationsRepository(connection).mark_invitation_delivered(
+                invitation_id, delivered_at, provider,
+            )
+            audit_success(
+                connection, request_id=request_id, action="tenant.invitation.deliver",
+                target_type="tenant_invitation", target_id=invitation_id, tenant_id=tenant_id,
+                now=now, actor_member_id=actor.member_id, actor_account_id=actor.account_id,
+                after={"status": "pending", "deliveryProvider": provider},
+            )
+        return delivered_at
+
+    def _actor(
+        self, connection, token: str | None, tenant_id: str, platform: bool, *, touch: bool = True,
+    ) -> ActorContext:
         if platform:
             return resolve_platform_actor(connection, token, tenant_id)
-        return resolve_tenant_actor(TenantAuthRepository(connection), token)
+        return resolve_tenant_actor(TenantAuthRepository(connection), token, touch=touch)
 
     def _validate_assignment(
         self, actor: ActorContext, repository: TenantOperationsRepository, tenant_id: str,
@@ -410,11 +491,11 @@ class MemberService:
         if actor.unrestricted:
             return
         if department_id:
-            allowed = scope_allows_department(actor, organization_id, store_id, department_id)
+            allowed = scope_allows_department_manage(actor, organization_id, store_id, department_id)
         elif store_id:
-            allowed = scope_allows_store(actor, organization_id, store_id)
+            allowed = scope_allows_store_manage(actor, organization_id, store_id)
         else:
-            allowed = scope_allows_organization(actor, organization_id)
+            allowed = scope_allows_organization_manage(actor, organization_id)
         if not allowed:
             raise AccessError(403, "SCOPE_EXPANSION_DENIED", "不能授予超出本人范围的数据")
 
@@ -462,6 +543,20 @@ def _invitation(row: dict) -> InvitationView | None:
         expires_at=utc(row["invitation_expires_at"]), delivered_at=utc(row["delivered_at"]),
         delivery_provider=row["delivery_provider"],
     )
+
+
+def _grant_covers(
+    grant: dict, organization_id: str, store_id: str | None, department_id: str | None,
+) -> bool:
+    if str(grant["scope_organization_id"]) != organization_id:
+        return False
+    grant_store = str(grant["scope_store_id"]) if grant["scope_store_id"] else None
+    grant_department = str(grant["scope_department_id"]) if grant["scope_department_id"] else None
+    if grant_store is None:
+        return True
+    if store_id is None or grant_store != store_id:
+        return False
+    return grant_department is None or grant_department == department_id
 
 
 def _grant_until(requested, tenant_until, now: datetime) -> datetime:

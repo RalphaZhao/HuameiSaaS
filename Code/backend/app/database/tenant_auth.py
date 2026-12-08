@@ -38,14 +38,14 @@ class TenantAuthRepository:
             (tenant_code, username),
         )
 
-    def lock_member(self, tenant_id: str, member_id: str) -> dict | None:
+    def find_session_member(self, tenant_id: str, member_id: str) -> dict | None:
         return self._one(
             "SELECT member.id AS member_id, member.tenant_id AS tenant_id, member.username, "
             "member.display_name, member.contact, member.status, member.version, "
             "tenant.code AS tenant_code, tenant.name AS tenant_name, "
             "tenant.status AS tenant_status, tenant.valid_from, tenant.valid_until "
             "FROM tenant_members AS member JOIN tenants AS tenant ON tenant.id = member.tenant_id "
-            "WHERE member.tenant_id = %s AND member.id = %s FOR UPDATE",
+            "WHERE member.tenant_id = %s AND member.id = %s",
             (tenant_id, member_id),
         )
 

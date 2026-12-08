@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -42,6 +43,8 @@ from app.services.tenancy_rules import (
     normalized_onboarding_payload,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class TenantError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
@@ -67,8 +70,21 @@ class TenantService:
                     request_id, actor_account_id, tenant_id, action, target_type, target_id,
                     outcome, _now(), reason=_reason(reason), before=before, after=after,
                 )
-        except Exception:
-            # Failure auditing must never replace the original business error.
+        except Exception as audit_error:
+            logger.warning(
+                "failure_audit_write_failed %s",
+                json.dumps({
+                    "event": "failure_audit_write_failed",
+                    "requestId": request_id,
+                    "action": action,
+                    "targetType": target_type,
+                    "outcome": outcome,
+                    "reasonCode": reason.split(":", 1)[0][:64],
+                    "actorType": "platform" if actor_account_id else "system",
+                    "tenantPresent": tenant_id is not None,
+                    "errorType": type(audit_error).__name__,
+                }, ensure_ascii=False, separators=(",", ":")),
+            )
             return
 
     def capabilities(self, token: str | None) -> CapabilitiesResponse:

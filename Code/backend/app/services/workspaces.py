@@ -68,19 +68,15 @@ class WorkspaceService:
                 account["id"], PLATFORM_OVERVIEW_READ, now,
             ):
                 raise AccessError(403, "FORBIDDEN", "当前账号无权查看平台总览")
-            tenants, total = TenantRepository(connection).list_tenants(
-                account["id"], now, "", None, 1, 1000,
-            )
-            counts = {"organizations": 0, "stores": 0, "departments": 0, "members": 0}
-            for tenant in tenants:
-                tenant_counts = TenantOperationsRepository(connection).overview_counts(tenant["id"])
-                for key in counts:
-                    counts[key] += int(tenant_counts[key])
+            counts = TenantRepository(connection).platform_overview(account["id"], now)
             return PlatformOverview(
-                tenants=total,
-                trial_tenants=sum(1 for tenant in tenants if tenant["status"] == "trial"),
-                active_tenants=sum(1 for tenant in tenants if tenant["status"] == "active"),
-                **counts,
+                tenants=int(counts["tenants"]),
+                trial_tenants=int(counts["trial_tenants"]),
+                active_tenants=int(counts["active_tenants"]),
+                organizations=int(counts["organizations"]),
+                stores=int(counts["stores"]),
+                departments=int(counts["departments"]),
+                members=int(counts["members"]),
             )
 
     def platform_tenant_workspace(
