@@ -104,6 +104,42 @@ PUT            /platform/tenants/{tenantId}/members/{id}/scope
 ```
 
 组织与成员写作均执行动作权限和可见范围双重校验、版本冲突校验、父子链校验及成功事务内审计。具备 `tenant.organization.create` 且持有 `scope_type=tenant` 有效授权的租户管理员可创建本租户机构；门店或部门窄范围授权只能查看父对象，不能创建机构、修改父对象或扩大授权。 旧库可由 007 迁移为符合条件的首位管理员补齐租户级范围，也可通过 `assign-tenant-admin-scope --tenant-code --username` 受控补授。成员创建使用租户幂等键，邀请由受控 provider 投递且响应不含令牌。停用成员会立即撤销其租户会话；停用或缩小最后一位 `tenant_admin` 返回 `LAST_ADMIN_PROTECTED`；成员授权不能扩大操作者自身的动作或数据范围。授权 append/replace/revoke/revoke-all 请求必须携带 `Idempotency-Key`；Header 在路由层可缺省，但服务层会返回 `428 IDEMPOTENCY_REQUIRED`。幂等摘要包含租户、成员、操作、适用 grant ID 和正文，同 key 不同资源返回 `409 IDEMPOTENCY_CONFLICT`。
+## B5 双安全策略、复核、找回、审计与导出
+
+B5 引入平台级与租户级安全策略，登录限流及会话空闲/绝对超时均在每次请求按当前策略计算。策略修改、本人会话撤销、管理员会话撤销、导出生成和下载要求先通过 `/auth/reauth/challenges` 获取一次性密码复核证明，并在业务写请求携带 `X-Reauth-Proof`。证明只保存 SHA-256 摘要，绑定会话、auth epoch、策略版本、动作、资源及资源版本。
+
+```text
+GET|PUT /platform/security/policy
+GET|PUT /platform/tenants/{tenantId}/security/policy
+GET|PUT /tenant/security/policy
+POST    /auth/reauth/challenges
+GET     /auth/reauth/challenges/{id}
+POST    /auth/reauth/challenges/{id}/verify
+GET     /auth/recovery/capabilities
+POST    /auth/recovery/requests
+POST    /auth/recovery/complete
+GET|POST /platform/accounts/{id}/sessions|revoke|revoke-all
+GET|POST /platform/tenants/{tenantId}/members/{memberId}/sessions|revoke|revoke-all
+GET|POST /tenant/members/{memberId}/sessions|revoke|revoke-all
+GET     /platform/audit-events
+GET     /platform/tenants/{tenantId}/audit-events
+GET     /tenant/audit-events
+POST    /platform/exports/member-directory|audit-events
+POST    /tenant/exports/member-directory|audit-events
+GET     /platform|tenant/exports/{jobId}
+POST    /platform|tenant/exports/{jobId}/download|revoke
+```
+
+密码找回应答对已知和未知账号保持一致；受控 manual provider 将一次性令牌投递到 `HUAMEI_RECOVERY_DELIVERY_DIR`，数据库只保存摘要。完成重置后使用 Argon2id 写入新密码、递增 auth epoch、撤销旧会话及其他未完成找回令牌，并记录业务审计。
+
+CSV 导出任务 15 分钟有效、最多下载一次，生成与下载均要求复核；导出文件存放在私有 `HUAMEI_EXPORT_DIR`，下载前校验 SHA-256，输出 UTF-8、RFC 4180 CRLF，并对公式起始字符做防注入转义。导出与审计查询均按平台/租户范围过滤，越权与不存在统一返回 404。
+
+生产部署设置 `HUAMEI_ENV=production` 后，应用启动会执行 fail-fast：禁止 demo、固定凭据及示例恢复，要求 Secure Cookie、全 HTTPS 来源、非 root 数据库账号、安全私密导出目录及 controlled 邀请 outbox 密钥。也可在部署前执行：
+
+```powershell
+python -m app.cli production-check --strict
+```
+
 ## 测试
 
 集成测试会在目标库创建表、账号、租户及审计记录。请使用专用测试库，将其连接地址通过 `HUAMEI_TEST_MYSQL_URL` 注入后运行：
@@ -113,4 +149,4 @@ $env:HUAMEI_TEST_MYSQL_URL = "mysql://测试用户:测试密码@127.0.0.1:3306/�
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖 001-011 迁移与重跑、双 Cookie、租户登录限流、邀请摘要与并发重放、过期和撤销、两租户与两机构隔离、组织父子链、effectiveStatus、成员幂等、版本冲突、最后管理员保护、范围扩张防护、平台绑定范围、角色 surface 隔离、授权资源级幂等、成员停用撤会话及成功/失败审计。
+未指定 `HUAMEI_TEST_MYSQL_URL` 时，MySQL 测试会安全跳过，独立单元测试仍会执行。集成用例覆盖 001-014 迁移与重跑、双 Cookie、租户登录限流、邀请摘要与并发重放、过期和撤销、两租户与两机构隔离、组织父子链、effectiveStatus、成员幂等、版本冲突、最后管理员保护、范围扩张防护、平台绑定范围、角色 surface 隔离、授权资源级幂等、成员停用撤会话、双安全策略、复核重放/过期/策略失效、找回防枚举、审计筛选、CSV 导出撤权/过期/一次下载及成功/失败审计。
