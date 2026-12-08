@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
+import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
 import { OverviewPage } from './OverviewPage'
 import { SessionsPage, type SessionApi } from './SessionsPage'
@@ -251,7 +252,15 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
           visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
       )}
       {current.name === 'tenant-members' && (
-        <section className="panel overview-panel"><p role="status">{current.title}功能正在准备中。</p></section>
+        <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={workspace.visibleScopes} onExpired={onExpired}
+          permissions={{
+            canRead: workspace.permissions.canReadMembers,
+            canManage: workspace.permissions.canManageMembers,
+            canInvite: workspace.permissions.canInviteMembers,
+            canRenew: workspace.permissions.canRenewInvitations,
+            canChangeStatus: workspace.permissions.canChangeMemberStatus,
+            canReplaceGrants: workspace.permissions.canReplaceMemberGrants,
+          }} />
       )}
     </WorkspaceShell>
   )

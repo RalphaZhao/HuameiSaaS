@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
+import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
 import {
   handleTenantError,
@@ -8,12 +9,9 @@ import {
   tenantError,
   tenantStatuses,
   transitions,
-  type InvitationStatus,
-  type MemberStatus,
   type ServiceFields,
   type Tenant,
   type TenantDetail as TenantDetailData,
-  type TenantMember,
   type TenantStatus,
 } from './tenants'
 import type { VisibleScope } from './workspace'
@@ -118,7 +116,7 @@ export function TenantDetail({ tenantId, tab, onTabChange, onBack, onExpired }: 
           <OrganizationPanel detail={detail} onExpired={onExpired} />
         )}
         {tab === 'members' && (
-          <MembersPanel members={detail.members} canRead={detail.permissions.canReadMembers} />
+          <MemberPanel detail={detail} onExpired={onExpired} />
         )}
       </div>
     </section>
@@ -351,61 +349,16 @@ function platformScopes(detail: TenantDetailData): VisibleScope[] {
   }
   return scopes
 }
-const invitationLabels: Record<InvitationStatus, string> = {
-  pending_delivery: '待投递',
-  pending: '待接受',
-  accepted: '已接受',
-  expired: '已过期',
-  revoked: '已撤销',
-}
-const memberStatusLabels: Record<MemberStatus, string> = {
-  invited: '待激活',
-  active: '正常',
-  disabled: '停用',
-}
-
-
-
-function memberStatusLabel(status: MemberStatus): string {
-  return memberStatusLabels[status] ?? '成员状态待确认'
-}
-
-function invitationStatusLabel(status: InvitationStatus): string {
-  return invitationLabels[status] ?? '邀请状态待确认'
-}
-
-function MembersPanel({ members, canRead }: { members: TenantMember[]; canRead: boolean }) {
-  if (!canRead) {
-    return (
-      <section className="detail-section" aria-labelledby="members-permission-heading">
-        <h3 id="members-permission-heading">租户成员</h3>
-        <p className="permission-note" role="status">无权限查看租户成员。</p>
-      </section>
-    )
-  }
-  if (members.length === 0) return <p className="empty-inline">暂无租户成员。</p>
+function MemberPanel({ detail, onExpired }: { detail: TenantDetailData; onExpired: () => void }) {
   return (
-    <section className="detail-section">
-      <div className="section-heading"><div><h3>租户成员</h3><p>同一租户上下文下的成员与邀请状态。</p></div><span>{members.length} 位成员</span></div>
-      <div className="tenant-table-wrap"><table className="tenant-table">
-        <thead><tr><th>成员</th><th>联系方式</th><th>账号状态</th><th>邀请状态</th><th>邀请有效期</th></tr></thead>
-        <tbody>{members.map((member) => (
-          <tr key={member.id}>
-            <td><strong>{member.displayName}</strong><div className="cell-subtitle">{member.username}</div></td>
-            <td>{member.contact || '—'}</td>
-            <td>{memberStatusLabel(member.status)}</td>
-            <td>{member.invitation ? invitationStatusLabel(member.invitation.status) : '无邀请'}</td>
-            <td>{formatDate(member.invitation?.expiresAt ?? null)}</td>
-          </tr>
-        ))}</tbody>
-      </table></div>
-    </section>
+    <MemberManagement scope={{ kind: 'platform', tenantId: detail.tenant.id }} visibleScopes={platformScopes(detail)}
+      onExpired={onExpired} embedded permissions={{
+        canRead: detail.permissions.canReadMembers,
+        canManage: detail.permissions.canManageMembers,
+        canInvite: detail.permissions.canInviteMembers,
+        canRenew: detail.permissions.canRenewInvitations,
+        canChangeStatus: detail.permissions.canChangeMemberStatus,
+        canReplaceGrants: detail.permissions.canReplaceMemberGrants,
+      }} />
   )
-}
-
-const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-function formatDate(value: string | null): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : dateTime.format(date)
 }

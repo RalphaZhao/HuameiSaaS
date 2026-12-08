@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { TenantDetail } from '../TenantDetail'
@@ -71,8 +71,7 @@ describe('TenantDetail', () => {
 
     const legalName = await screen.findByLabelText('服务主体')
     expect(legalName).toHaveValue('旧服务主体')
-    await user.clear(legalName)
-    await user.type(legalName, '本地未保存主体')
+    fireEvent.change(legalName, { target: { value: '本地未保存主体' } })
     await user.click(screen.getByRole('button', { name: '保存资料' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('资料已被其他人更新，请刷新并核对后再提交。')
@@ -109,8 +108,7 @@ describe('TenantDetail', () => {
     )
 
     const legalName = await screen.findByLabelText('服务主体')
-    await user.clear(legalName)
-    await user.type(legalName, '已保存主体')
+    fireEvent.change(legalName, { target: { value: '已保存主体' } })
     await user.click(screen.getByRole('button', { name: '保存资料' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('服务资料已更新。')
