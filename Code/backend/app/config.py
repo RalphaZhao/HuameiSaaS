@@ -36,3 +36,9 @@ class Settings(BaseSettings):
     @property
     def allowed_auth_origins(self) -> frozenset[str]:
         return frozenset(self.auth_origins.split(","))
+
+    @property
+    def invitation_delivery_ready(self) -> bool:
+        if self.invitation_delivery_provider != "controlled":
+            return False
+        return self.invitation_outbox_key is not None

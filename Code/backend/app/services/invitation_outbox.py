@@ -25,13 +25,23 @@ class InvitationOutboxService:
         self, tenant_id: str, invitation_id: str, request_id: str, *,
         actor_member_id: str | None = None, actor_account_id: str | None = None,
     ) -> datetime | None:
+        now = now_utc()
         with self._database.transaction() as connection:
             repository = TenantOperationsRepository(connection)
-            outbox = repository.find_invitation_outbox(invitation_id)
-        if outbox is None or outbox["status"] == "delivered":
-            return None
-        token = self._cipher.decrypt(outbox["encrypted_token"])
+            outbox = repository.find_invitation_outbox(invitation_id, for_update=True)
+            if outbox is None or outbox["status"] == "delivered":
+                return None
+            if (
+                outbox["status"] == "processing"
+                and outbox["lease_until"] is not None
+                and outbox["lease_until"] > now
+            ):
+                return None
+            repository.mark_outbox_processing(
+                outbox["id"], now + timedelta(minutes=2), now,
+            )
         try:
+            token = self._cipher.decrypt(outbox["encrypted_token"])
             delivered_at = self._delivery.deliver(
                 tenant_id, invitation_id, outbox["username"], token, outbox["provider"],
             )

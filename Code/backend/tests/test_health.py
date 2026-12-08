@@ -16,7 +16,7 @@ class HealthTests(IsolatedAsyncioTestCase):
             response = await client.get("/health")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(response.json(), {"status": "ok", "invitationDeliveryReady": False})
 
     def test_application_loads_environment_configuration(self) -> None:
         with patch.dict(os.environ, {"HUAMEI_APP_NAME": "测试管理后台"}):
