@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     auth_cookie_secure: bool = True
     invitation_delivery_provider: str = "controlled"
     invitation_delivery_dir: str | None = None
+    invitation_outbox_key: SecretStr | None = None
 
     @field_validator("auth_origins")
     @classmethod

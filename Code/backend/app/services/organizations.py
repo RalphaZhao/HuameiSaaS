@@ -39,6 +39,7 @@ from app.services.actors import resolve_platform_actor, resolve_tenant_actor
 from app.services.tenancy_rules import (
     TENANT_DEPARTMENT_MANAGE,
     TENANT_DEPARTMENT_READ,
+    TENANT_ORGANIZATION_CREATE,
     TENANT_ORGANIZATION_MANAGE,
     TENANT_ORGANIZATION_READ,
     TENANT_STORE_MANAGE,
@@ -88,7 +89,7 @@ class OrganizationService:
             with self._database.transaction() as connection:
                 actor = self._actor(connection, token, tenant_id, platform)
                 tenant_id = actor.tenant_id if not platform else tenant_id
-                require_action(actor, TENANT_ORGANIZATION_MANAGE)
+                require_action(actor, TENANT_ORGANIZATION_CREATE)
                 if not scope_allows_tenant_global(actor):
                     raise _not_found()
                 repository = TenantOperationsRepository(connection)
@@ -100,7 +101,7 @@ class OrganizationService:
                 )
                 row = repository.find_organization(tenant_id, organization_id)
                 audit_success(
-                    connection, request_id=request_id, action=TENANT_ORGANIZATION_MANAGE,
+                    connection, request_id=request_id, action=TENANT_ORGANIZATION_CREATE,
                     target_type="tenant_organization", target_id=organization_id, tenant_id=tenant_id,
                     now=now, actor_member_id=actor.member_id, actor_account_id=actor.account_id,
                     after=_organization_data(row, connection, tenant_id),
@@ -109,7 +110,7 @@ class OrganizationService:
         except pymysql.err.IntegrityError as error:
             if actor:
                 record_failure(
-                    self._database, request_id=request_id, action=TENANT_ORGANIZATION_MANAGE,
+                    self._database, request_id=request_id, action=TENANT_ORGANIZATION_CREATE,
                     target_type="tenant_organization", target_id=tenant_id, outcome="failed",
                     reason="ORGANIZATION_CONFLICT", tenant_id=tenant_id,
                     actor_member_id=actor.member_id, actor_account_id=actor.account_id,

@@ -33,6 +33,7 @@ class AccessPermissions(ApiModel):
     actions: list[str]
     can_read_organizations: bool
     can_manage_organizations: bool
+    can_create_organizations: bool
     can_read_stores: bool
     can_manage_stores: bool
     can_read_departments: bool
@@ -42,7 +43,8 @@ class AccessPermissions(ApiModel):
 
 
 class VisibleScope(ApiModel):
-    organization_id: UuidValue
+    scope_type: Literal["tenant", "organization", "store", "department"] = "organization"
+    organization_id: UuidValue | None = None
     store_id: UuidValue | None = None
     department_id: UuidValue | None = None
 

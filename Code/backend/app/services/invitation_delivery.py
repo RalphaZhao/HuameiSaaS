@@ -1,6 +1,9 @@
-import json
+import base64
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import Settings
 from app.services.access import AccessError
@@ -9,7 +12,6 @@ from app.services.access import AccessError
 class ControlledInvitationDelivery:
     def __init__(self, settings: Settings) -> None:
         self._provider = settings.invitation_delivery_provider
-        self._directory = Path(settings.invitation_delivery_dir) if settings.invitation_delivery_dir else None
 
     @property
     def provider_name(self) -> str:
@@ -22,19 +24,24 @@ class ControlledInvitationDelivery:
         provider = requested_provider or self._provider
         if provider != "controlled":
             raise AccessError(503, "INVITATION_DELIVERY_UNAVAILABLE", "邀请投递渠道未配置")
-        if self._directory is None:
-            raise AccessError(503, "INVITATION_DELIVERY_UNAVAILABLE", "邀请投递目录未配置")
-        self._directory.mkdir(parents=True, exist_ok=True)
-        delivered_at = datetime.now(UTC).replace(tzinfo=None)
-        payload = {
-            "tenantId": tenant_id,
-            "invitationId": invitation_id,
-            "username": username,
-            "token": token,
-            "deliveredAt": delivered_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z"),
-        }
-        target = self._directory / f"{tenant_id}--{invitation_id}.json"
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(target)
-        return delivered_at
+        return datetime.now(UTC).replace(tzinfo=None)
+
+
+class InvitationOutboxCipher:
+    def __init__(self, settings: Settings) -> None:
+        self._secret = settings.invitation_outbox_key
+
+    def encrypt(self, token: str) -> bytes:
+        return self._fernet().encrypt(token.encode("utf-8"))
+
+    def decrypt(self, ciphertext: bytes) -> str:
+        try:
+            return self._fernet().decrypt(ciphertext).decode("utf-8")
+        except InvalidToken:
+            raise AccessError(500, "INVITATION_OUTBOX_KEY_INVALID", "邀请投递材料无法解密") from None
+
+    def _fernet(self) -> Fernet:
+        if self._secret is None:
+            raise AccessError(503, "INVITATION_OUTBOX_UNAVAILABLE", "邀请投递密钥未配置")
+        digest = hashlib.sha256(self._secret.get_secret_value().encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))

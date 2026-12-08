@@ -16,6 +16,7 @@ PLATFORM_OVERVIEW_READ = "platform.overview.read"
 TENANT_WORKSPACE_READ = "tenant.workspace.read"
 TENANT_OVERVIEW_READ = "tenant.overview.read"
 TENANT_ORGANIZATION_READ = "tenant.organization.read"
+TENANT_ORGANIZATION_CREATE = "tenant.organization.create"
 TENANT_ORGANIZATION_MANAGE = "tenant.organization.manage"
 TENANT_STORE_READ = "tenant.store.read"
 TENANT_STORE_MANAGE = "tenant.store.manage"
@@ -36,6 +37,7 @@ TENANT_ADMIN_ACTIONS = (
     TENANT_WORKSPACE_READ,
     TENANT_OVERVIEW_READ,
     TENANT_ORGANIZATION_READ,
+    TENANT_ORGANIZATION_CREATE,
     TENANT_ORGANIZATION_MANAGE,
     TENANT_STORE_READ,
     TENANT_STORE_MANAGE,

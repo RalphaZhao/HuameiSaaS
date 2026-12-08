@@ -155,11 +155,10 @@ class TenantRepository:
     ) -> None:
         self._write(
             "INSERT INTO tenant_member_grants "
-            "(id, tenant_id, member_id, role_id, scope_organization_id, status, valid_from, "
-            "valid_until, granted_by, created_at) "
-            "VALUES (%s, %s, %s, %s, %s, 'active', %s, %s, %s, %s)",
-            (grant_id, tenant_id, member_id, role_id, organization_id, now, valid_until,
-             granted_by, now),
+            "(id, tenant_id, member_id, role_id, scope_type, scope_organization_id, status, "
+            "valid_from, valid_until, granted_by, created_at) "
+            "VALUES (%s, %s, %s, %s, 'tenant', NULL, 'active', %s, %s, %s, %s)",
+            (grant_id, tenant_id, member_id, role_id, now, valid_until, granted_by, now),
         )
 
     def create_invitation(

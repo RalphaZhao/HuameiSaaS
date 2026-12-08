@@ -16,6 +16,7 @@ from app.services.tenancy_rules import (
     TENANT_MEMBER_SCOPE,
     TENANT_MEMBER_STATUS,
     TENANT_MEMBER_UPDATE,
+    TENANT_ORGANIZATION_CREATE,
     TENANT_ORGANIZATION_MANAGE,
     TENANT_ORGANIZATION_READ,
     TENANT_STORE_MANAGE,
@@ -81,6 +82,7 @@ def access_permissions(actions: set[str] | frozenset[str]) -> AccessPermissions:
         actions=sorted(actions),
         can_read_organizations=TENANT_ORGANIZATION_READ in actions,
         can_manage_organizations=TENANT_ORGANIZATION_MANAGE in actions,
+        can_create_organizations=TENANT_ORGANIZATION_CREATE in actions,
         can_read_stores=TENANT_STORE_READ in actions,
         can_manage_stores=TENANT_STORE_MANAGE in actions,
         can_read_departments=TENANT_DEPARTMENT_READ in actions,
@@ -96,6 +98,7 @@ def access_permissions(actions: set[str] | frozenset[str]) -> AccessPermissions:
 def visible_scope_models(rows: list[dict]) -> list[VisibleScope]:
     return [
         VisibleScope(
+            scope_type=row.get("scope_type", "organization"),
             organization_id=row["scope_organization_id"],
             store_id=row["scope_store_id"],
             department_id=row["scope_department_id"],
@@ -110,34 +113,46 @@ def require_action(context: AccessContext, action: str) -> None:
 
 
 def scope_allows_organization(context: AccessContext | ActorContext, organization_id: str) -> bool:
-    return context.unrestricted or any(str(scope.organization_id) == organization_id for scope in context.scopes)
+    return context.unrestricted or any(
+        scope.scope_type == "tenant" or str(scope.organization_id) == organization_id
+        for scope in context.scopes
+    )
 
 
 def scope_allows_tenant_global(context: AccessContext | ActorContext) -> bool:
-    return context.unrestricted
+    return context.unrestricted or any(scope.scope_type == "tenant" for scope in context.scopes)
 
 
 def scope_allows_organization_manage(context: AccessContext | ActorContext, organization_id: str) -> bool:
     return context.unrestricted or any(
-        str(scope.organization_id) == organization_id
-        and scope.store_id is None and scope.department_id is None
+        scope.scope_type == "tenant"
+        or (
+            str(scope.organization_id) == organization_id
+            and scope.store_id is None and scope.department_id is None
+        )
         for scope in context.scopes
     )
 
 
 def scope_allows_store(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
     return context.unrestricted or any(
-        str(scope.organization_id) == organization_id
-        and (scope.store_id is None or str(scope.store_id) == store_id)
+        scope.scope_type == "tenant"
+        or (
+            str(scope.organization_id) == organization_id
+            and (scope.store_id is None or str(scope.store_id) == store_id)
+        )
         for scope in context.scopes
     )
 
 
 def scope_allows_store_manage(context: AccessContext | ActorContext, organization_id: str, store_id: str) -> bool:
     return context.unrestricted or any(
-        str(scope.organization_id) == organization_id
-        and scope.department_id is None
-        and (scope.store_id is None or str(scope.store_id) == store_id)
+        scope.scope_type == "tenant"
+        or (
+            str(scope.organization_id) == organization_id
+            and scope.department_id is None
+            and (scope.store_id is None or str(scope.store_id) == store_id)
+        )
         for scope in context.scopes
     )
 
@@ -148,12 +163,15 @@ def scope_allows_department_manage(
     if not store_id:
         return scope_allows_organization_manage(context, organization_id)
     return context.unrestricted or any(
-        str(scope.organization_id) == organization_id
-        and (
-            (scope.store_id is None and scope.department_id is None)
-            or (
-                scope.store_id is not None and str(scope.store_id) == store_id
-                and (scope.department_id is None or str(scope.department_id) == department_id)
+        scope.scope_type == "tenant"
+        or (
+            str(scope.organization_id) == organization_id
+            and (
+                (scope.store_id is None and scope.department_id is None)
+                or (
+                    scope.store_id is not None and str(scope.store_id) == store_id
+                    and (scope.department_id is None or str(scope.department_id) == department_id)
+                )
             )
         )
         for scope in context.scopes
@@ -164,9 +182,12 @@ def scope_allows_department(
     context: AccessContext | ActorContext, organization_id: str, store_id: str | None, department_id: str,
 ) -> bool:
     return context.unrestricted or any(
-        str(scope.organization_id) == organization_id
-        and (scope.store_id is None or (store_id is not None and str(scope.store_id) == store_id))
-        and (scope.department_id is None or str(scope.department_id) == department_id)
+        scope.scope_type == "tenant"
+        or (
+            str(scope.organization_id) == organization_id
+            and (scope.store_id is None or (store_id is not None and str(scope.store_id) == store_id))
+            and (scope.department_id is None or str(scope.department_id) == department_id)
+        )
         for scope in context.scopes
     )
 

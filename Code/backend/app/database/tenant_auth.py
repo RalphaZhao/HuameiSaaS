@@ -109,7 +109,7 @@ class TenantAuthRepository:
             "JOIN tenant_role_actions AS role_action "
             "ON role_action.tenant_id = role.tenant_id AND role_action.role_id = role.id "
             "JOIN permission_actions AS permission ON permission.id = role_action.action_id "
-            "JOIN tenant_organizations AS organization "
+            "LEFT JOIN tenant_organizations AS organization "
             "ON organization.tenant_id = grant_row.tenant_id AND organization.id = grant_row.scope_organization_id "
             "LEFT JOIN tenant_stores AS store_row "
             "ON store_row.tenant_id = grant_row.tenant_id "
@@ -122,20 +122,20 @@ class TenantAuthRepository:
             "WHERE grant_row.tenant_id = %s AND grant_row.member_id = %s "
             "AND grant_row.status = 'active' AND grant_row.valid_from <= %s "
             "AND grant_row.valid_until > %s AND role.status = 'active' "
-            "AND organization.status = 'active' "
+            "AND (grant_row.scope_type = 'tenant' OR (organization.status = 'active' "
             "AND (store_row.id IS NULL OR store_row.status = 'active') "
-            "AND (department.id IS NULL OR department.status = 'active')",
+            "AND (department.id IS NULL OR department.status = 'active')))",
             (tenant_id, member_id, now, now),
         )
         return {row["code"] for row in rows}
 
     def visible_scopes(self, tenant_id: str, member_id: str, now: datetime) -> list[dict]:
         return self._all(
-            "SELECT DISTINCT grant_row.scope_organization_id, grant_row.scope_store_id, "
-            "grant_row.scope_department_id "
+            "SELECT DISTINCT grant_row.scope_type, grant_row.scope_organization_id, "
+            "grant_row.scope_store_id, grant_row.scope_department_id "
             "FROM tenant_member_grants AS grant_row "
             "JOIN tenant_roles AS role ON role.tenant_id = grant_row.tenant_id AND role.id = grant_row.role_id "
-            "JOIN tenant_organizations AS organization "
+            "LEFT JOIN tenant_organizations AS organization "
             "ON organization.tenant_id = grant_row.tenant_id AND organization.id = grant_row.scope_organization_id "
             "LEFT JOIN tenant_stores AS store_row "
             "ON store_row.tenant_id = grant_row.tenant_id "
@@ -148,9 +148,9 @@ class TenantAuthRepository:
             "WHERE grant_row.tenant_id = %s AND grant_row.member_id = %s "
             "AND grant_row.status = 'active' AND grant_row.valid_from <= %s "
             "AND grant_row.valid_until > %s AND role.status = 'active' "
-            "AND organization.status = 'active' "
+            "AND (grant_row.scope_type = 'tenant' OR (organization.status = 'active' "
             "AND (store_row.id IS NULL OR store_row.status = 'active') "
-            "AND (department.id IS NULL OR department.status = 'active') "
+            "AND (department.id IS NULL OR department.status = 'active'))) "
             "ORDER BY grant_row.scope_organization_id, grant_row.scope_store_id, grant_row.scope_department_id",
             (tenant_id, member_id, now, now),
         )
