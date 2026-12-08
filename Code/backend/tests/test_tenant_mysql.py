@@ -60,6 +60,11 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             assign_platform_role(self.database, username, role)
         return username
 
+    def account_id(self, username: str | None = None) -> str:
+        return self.one(
+            "SELECT id FROM platform_accounts WHERE username = %s", (username or self.username,),
+        )["id"]
+
     async def client(self, username: str | None = None) -> AsyncClient:
         client = await self.stack.enter_async_context(AsyncClient(
             transport=ASGITransport(app=self.app),
@@ -114,7 +119,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             cursor.execute(
                 "INSERT INTO platform_roles "
                 "(id, code, name, description, version, status, created_at) "
-                "VALUES (%s, %s, '??????', '????????', 1, 'active', UTC_TIMESTAMP(6))",
+                "VALUES (%s, %s, '只读租户角色', '仅可查看租户资料', 1, 'active', UTC_TIMESTAMP(6))",
                 (str(uuid4()), role_code),
             )
             cursor.execute(
@@ -136,7 +141,7 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual({row["TABLE_NAME"] for row in rows}, EXPECTED_TABLES)
         versions = self.all("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertLessEqual({"001", "002"}, {row["version"] for row in versions})
+        self.assertEqual({"001", "002", "003"}, {row["version"] for row in versions})
         self.assertIsNotNone(self.one(
             "SELECT id FROM platform_roles WHERE code = 'platform_operator' AND status = 'active'",
         ))
@@ -236,6 +241,34 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         duplicate = await self.onboard(client, same_code)
         self.assertEqual((duplicate.status_code, duplicate.json()["code"]), (409, "TENANT_CONFLICT"))
 
+        actor_id = self.account_id()
+        conflict_audit = self.one(
+            "SELECT actor_account_id, target_type, target_id, action, outcome, reason, "
+            "request_id, happened_at FROM audit_events WHERE request_id = %s",
+            (conflict.headers["X-Request-ID"],),
+        )
+        self.assertEqual(conflict_audit["actor_account_id"], actor_id)
+        self.assertEqual(conflict_audit["target_type"], "idempotency_key")
+        self.assertEqual(conflict_audit["target_id"], key)
+        self.assertEqual(conflict_audit["action"], "tenant.onboard")
+        self.assertEqual(conflict_audit["outcome"], "conflict")
+        self.assertEqual(conflict_audit["reason"], "IDEMPOTENCY_CONFLICT")
+        self.assertEqual(conflict_audit["request_id"], conflict.headers["X-Request-ID"])
+        self.assertIsNotNone(conflict_audit["happened_at"])
+        duplicate_audit = self.one(
+            "SELECT actor_account_id, target_type, target_id, action, outcome, reason, "
+            "request_id, happened_at FROM audit_events WHERE request_id = %s",
+            (duplicate.headers["X-Request-ID"],),
+        )
+        self.assertEqual(duplicate_audit["actor_account_id"], actor_id)
+        self.assertEqual(duplicate_audit["target_type"], "tenant_code")
+        self.assertEqual(duplicate_audit["target_id"], payload["tenant"]["code"].upper())
+        self.assertEqual(duplicate_audit["action"], "tenant.onboard")
+        self.assertEqual(duplicate_audit["outcome"], "failed")
+        self.assertEqual(duplicate_audit["reason"], "TENANT_CONFLICT")
+        self.assertEqual(duplicate_audit["request_id"], duplicate.headers["X-Request-ID"])
+        self.assertIsNotNone(duplicate_audit["happened_at"])
+
         detail = await client.get(f"/platform/tenants/{tenant_id}")
         self.assertEqual(detail.status_code, 200, detail.text)
         body = detail.json()
@@ -280,11 +313,38 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
             "validUntil": "2027-12-01",
         })
         self.assertEqual((update.status_code, update.json()["code"]), (404, "TENANT_NOT_FOUND"))
+        denied_audit = self.one(
+            "SELECT actor_account_id, target_id, action, outcome, reason, request_id, happened_at "
+            "FROM audit_events WHERE request_id = %s",
+            (update.headers["X-Request-ID"],),
+        )
+        self.assertEqual(denied_audit["actor_account_id"], self.account_id())
+        self.assertEqual(denied_audit["target_id"], second_tenant)
+        self.assertEqual(denied_audit["action"], "tenant.update")
+        self.assertEqual(denied_audit["outcome"], "denied")
+        self.assertEqual(denied_audit["reason"], "TENANT_NOT_FOUND")
+        self.assertEqual(denied_audit["request_id"], update.headers["X-Request-ID"])
+        self.assertIsNotNone(denied_audit["happened_at"])
 
         roleless = self.create_account()
         roleless_client = await self.client(roleless)
         self.assertFalse((await roleless_client.get("/platform/capabilities")).json()["canOnboardTenants"])
         self.assertEqual((await roleless_client.get("/platform/tenants")).json()["items"], [])
+        forbidden = await roleless_client.post(
+            "/platform/tenants", json=self.payload(), headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual((forbidden.status_code, forbidden.json()["code"]), (403, "FORBIDDEN"))
+        forbidden_audit = self.one(
+            "SELECT actor_account_id, target_type, target_id, action, outcome, reason, "
+            "request_id, happened_at FROM audit_events WHERE request_id = %s",
+            (forbidden.headers["X-Request-ID"],),
+        )
+        self.assertEqual(forbidden_audit["actor_account_id"], self.account_id(roleless))
+        self.assertEqual(forbidden_audit["target_type"], "tenant_code")
+        self.assertEqual(forbidden_audit["action"], "tenant.onboard")
+        self.assertEqual(forbidden_audit["outcome"], "denied")
+        self.assertEqual(forbidden_audit["reason"], "FORBIDDEN")
+        self.assertIsNotNone(forbidden_audit["happened_at"])
 
         memberless_name = self.create_account()
         memberless_role = self.create_read_only_role()
@@ -302,6 +362,8 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         client = await self.client()
         payload = self.payload()
         tenant_id = (await self.onboard(client, payload)).json()["tenantId"]
+        other_payload = self.payload()
+        other_tenant_id = (await self.onboard(client, other_payload)).json()["tenantId"]
         fields = {
             "legalName": "更新后的主体", "subjectIdentifier": payload["tenant"]["subjectIdentifier"],
             "contactName": "王五", "contactPhone": "13600000000",
@@ -313,6 +375,15 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["tenant"]["version"], 2)
         self.assertEqual(updated.json()["tenant"]["contactName"], "王五")
+
+        duplicate_subject = await client.patch(f"/platform/tenants/{tenant_id}", json={
+            **fields, "version": 2,
+            "subjectIdentifier": other_payload["tenant"]["subjectIdentifier"],
+        })
+        self.assertEqual(
+            (duplicate_subject.status_code, duplicate_subject.json()["code"]),
+            (409, "TENANT_CONFLICT"),
+        )
 
         stale_status = await client.post(f"/platform/tenants/{tenant_id}/status", json={
             "version": 1, "status": "active", "reason": "旧版本",
@@ -339,15 +410,51 @@ class TenantMySQLTests(IsolatedAsyncioTestCase):
         self.assertEqual(disabled.status_code, 200)
         self.assertEqual(exited.status_code, 200)
         self.assertEqual((terminal.status_code, terminal.json()["code"]), (409, "INVALID_TRANSITION"))
-        audit = self.all(
-            "SELECT action, reason, before_data, after_data FROM audit_events "
-            "WHERE tenant_id = %s AND action = 'tenant.status.change' ORDER BY id",
+        success_audit = self.all(
+            "SELECT reason, before_data, after_data FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'tenant.status.change' AND outcome = 'success'",
             (tenant_id,),
         )
-        self.assertEqual(len(audit), 3)
-        self.assertEqual(audit[-1]["reason"], "完成退出")
-        self.assertEqual(json.loads(audit[0]["before_data"])["status"], "active")
-        self.assertEqual(json.loads(audit[0]["after_data"])["status"], "disabled")
+        successes = {
+            row["reason"]: (
+                json.loads(row["before_data"])["status"],
+                json.loads(row["after_data"])["status"],
+            )
+            for row in success_audit
+        }
+        self.assertEqual(successes, {
+            "开始试用": ("pending", "active"),
+            "暂停服务": ("active", "disabled"),
+            "完成退出": ("disabled", "exited"),
+        })
+
+        actor_id = self.account_id()
+        failure_expectations = (
+            (stale, "conflict", "VERSION_CONFLICT"),
+            (duplicate_subject, "failed", "TENANT_CONFLICT"),
+            (stale_status, "conflict", "VERSION_CONFLICT"),
+            (invalid, "rejected", "INVALID_TRANSITION"),
+            (terminal, "rejected", "INVALID_TRANSITION"),
+        )
+        for response, outcome, reason_prefix in failure_expectations:
+            audit = self.one(
+                "SELECT actor_account_id, tenant_id, target_type, target_id, action, outcome, "
+                "reason, request_id, happened_at, before_data FROM audit_events WHERE request_id = %s",
+                (response.headers["X-Request-ID"],),
+            )
+            self.assertEqual(audit["actor_account_id"], actor_id)
+            self.assertEqual(audit["tenant_id"], tenant_id)
+            self.assertEqual(audit["target_type"], "tenant")
+            self.assertEqual(audit["target_id"], tenant_id)
+            self.assertEqual(audit["outcome"], outcome)
+            self.assertTrue(audit["reason"].startswith(reason_prefix))
+            self.assertEqual(audit["request_id"], response.headers["X-Request-ID"])
+            self.assertIsNotNone(audit["happened_at"])
+            self.assertIsNotNone(audit["before_data"])
+        self.assertEqual(
+            self.one("SELECT id FROM tenants WHERE id = %s", (other_tenant_id,))["id"],
+            other_tenant_id,
+        )
 
     async def test_invitation_cli_returns_token_but_database_stores_digest(self) -> None:
         client = await self.client()

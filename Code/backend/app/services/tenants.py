@@ -54,6 +54,19 @@ class TenantService:
     def __init__(self, database: Database) -> None:
         self._database = database
 
+    def _record_failure(
+        self, *, request_id: str, actor_account_id: str | None, tenant_id: str | None,
+        action: str, target_type: str, target_id: str, outcome: str, reason: str,
+        before: dict[str, Any] | None = None, after: dict[str, Any] | None = None,
+    ) -> None:
+        if actor_account_id is None:
+            return
+        with self._database.transaction() as connection:
+            TenantRepository(connection).audit(
+                request_id, actor_account_id, tenant_id, action, target_type, target_id,
+                outcome, _now(), reason=_reason(reason), before=before, after=after,
+            )
+
     def capabilities(self, token: str | None) -> CapabilitiesResponse:
         with self._database.transaction() as connection:
             account, _, now = AuthService.require_session(AuthRepository(connection), token)
@@ -115,9 +128,12 @@ class TenantService:
         data: OnboardingRequest,
     ) -> tuple[OnboardingResult, bool]:
         digest = canonical_request_digest(data)
+        actor_id = None
+        normalized_tenant_code = normalize_code(data.tenant.code)
         try:
             with self._database.transaction() as connection:
                 account, _, now = AuthService.require_session(AuthRepository(connection), token)
+                actor_id = account["id"]
                 permissions = PermissionRepository(connection)
                 if not permissions.has_global_action(account["id"], PLATFORM_ONBOARD, now):
                     raise TenantError(403, "FORBIDDEN", "当前账号无权开通租户")
@@ -202,25 +218,44 @@ class TenantService:
                     record["id"], 201, result.model_dump(mode="json", by_alias=True), now,
                 )
                 return result, False
+        except TenantError as error:
+            if error.code == "FORBIDDEN":
+                outcome, target_type, target_id = "denied", "tenant_code", normalized_tenant_code
+            else:
+                outcome, target_type, target_id = "conflict", "idempotency_key", str(idempotency_key)
+            self._record_failure(
+                request_id=request_id, actor_account_id=actor_id, tenant_id=None,
+                action="tenant.onboard", target_type=target_type, target_id=target_id,
+                outcome=outcome, reason=error.code,
+            )
+            raise
         except pymysql.err.IntegrityError as error:
             if error.args[0] == 1062:
+                self._record_failure(
+                    request_id=request_id, actor_account_id=actor_id, tenant_id=None,
+                    action="tenant.onboard", target_type="tenant_code", target_id=normalized_tenant_code,
+                    outcome="failed", reason="TENANT_CONFLICT",
+                )
                 raise TenantError(409, "TENANT_CONFLICT", "租户编码或主体标识已存在") from None
             raise
 
     def update(
         self, token: str | None, tenant_id: str, request_id: str, data: TenantUpdateRequest,
     ) -> TenantResponse:
+        actor_id = None
+        before = None
         try:
             with self._database.transaction() as connection:
                 account, _, now = AuthService.require_session(AuthRepository(connection), token)
+                actor_id = account["id"]
                 repo = TenantRepository(connection)
                 row = repo.find_tenant(tenant_id, for_update=True)
                 actions = PermissionRepository(connection).tenant_actions(account["id"], tenant_id, now)
                 if row is None or PLATFORM_UPDATE not in actions:
                     raise _not_found()
+                before = _tenant_data(row)
                 if row["version"] != data.version:
                     raise TenantError(409, "VERSION_CONFLICT", "租户资料已被更新，请刷新后重试")
-                before = _tenant_data(row)
                 values = data.model_dump(mode="python")
                 normalized_subject = normalize_identifier(values["subject_identifier"])
                 repo.update_tenant(
@@ -242,33 +277,77 @@ class TenantService:
                     "success", now, before=before, after=_tenant_data(updated),
                 )
                 return TenantResponse(tenant=_tenant(updated))
+        except TenantError as error:
+            if error.code == "TENANT_NOT_FOUND":
+                outcome = "denied"
+                audit_tenant_id = None
+                reason = "TENANT_NOT_FOUND"
+            else:
+                outcome = "conflict"
+                audit_tenant_id = tenant_id
+                reason = _version_reason(data.version, before["version"] if before else None)
+            self._record_failure(
+                request_id=request_id, actor_account_id=actor_id, tenant_id=audit_tenant_id,
+                action="tenant.update", target_type="tenant", target_id=tenant_id,
+                outcome=outcome, reason=reason, before=before,
+            )
+            raise
         except pymysql.err.IntegrityError as error:
             if error.args[0] == 1062:
+                self._record_failure(
+                    request_id=request_id, actor_account_id=actor_id, tenant_id=tenant_id,
+                    action="tenant.update", target_type="tenant", target_id=tenant_id,
+                    outcome="failed", reason="TENANT_CONFLICT", before=before,
+                )
                 raise TenantError(409, "TENANT_CONFLICT", "租户主体标识已存在") from None
             raise
 
     def change_status(
         self, token: str | None, tenant_id: str, request_id: str, data: TenantStatusRequest,
     ) -> TenantResponse:
-        with self._database.transaction() as connection:
-            account, _, now = AuthService.require_session(AuthRepository(connection), token)
-            repo = TenantRepository(connection)
-            row = repo.find_tenant(tenant_id, for_update=True)
-            actions = PermissionRepository(connection).tenant_actions(account["id"], tenant_id, now)
-            if row is None or PLATFORM_STATUS not in actions:
-                raise _not_found()
-            if row["version"] != data.version:
-                raise TenantError(409, "VERSION_CONFLICT", "租户资料已被更新，请刷新后重试")
-            if not can_transition(row["status"], data.status):
-                raise TenantError(409, "INVALID_TRANSITION", "当前租户状态无法转换为目标状态")
-            before = _tenant_data(row)
-            repo.update_status(tenant_id, data.status, now)
-            updated = repo.find_tenant(tenant_id)
-            repo.audit(
-                request_id, account["id"], tenant_id, "tenant.status.change", "tenant", tenant_id,
-                "success", now, reason=data.reason, before=before, after=_tenant_data(updated),
+        actor_id = None
+        before = None
+        try:
+            with self._database.transaction() as connection:
+                account, _, now = AuthService.require_session(AuthRepository(connection), token)
+                actor_id = account["id"]
+                repo = TenantRepository(connection)
+                row = repo.find_tenant(tenant_id, for_update=True)
+                actions = PermissionRepository(connection).tenant_actions(account["id"], tenant_id, now)
+                if row is None or PLATFORM_STATUS not in actions:
+                    raise _not_found()
+                before = _tenant_data(row)
+                if row["version"] != data.version:
+                    raise TenantError(409, "VERSION_CONFLICT", "租户资料已被更新，请刷新后重试")
+                if not can_transition(row["status"], data.status):
+                    raise TenantError(409, "INVALID_TRANSITION", "当前租户状态无法转换为目标状态")
+                repo.update_status(tenant_id, data.status, now)
+                updated = repo.find_tenant(tenant_id)
+                repo.audit(
+                    request_id, account["id"], tenant_id, "tenant.status.change", "tenant", tenant_id,
+                    "success", now, reason=data.reason, before=before, after=_tenant_data(updated),
+                )
+                return TenantResponse(tenant=_tenant(updated))
+        except TenantError as error:
+            if error.code == "TENANT_NOT_FOUND":
+                outcome = "denied"
+                audit_tenant_id = None
+                reason = "TENANT_NOT_FOUND"
+            elif error.code == "VERSION_CONFLICT":
+                outcome = "conflict"
+                audit_tenant_id = tenant_id
+                reason = _version_reason(data.version, before["version"] if before else None)
+            else:
+                outcome = "rejected"
+                audit_tenant_id = tenant_id
+                current = before["status"] if before else "unknown"
+                reason = f"INVALID_TRANSITION:{current}->{data.status}:{data.reason}"
+            self._record_failure(
+                request_id=request_id, actor_account_id=actor_id, tenant_id=audit_tenant_id,
+                action="tenant.status.change", target_type="tenant", target_id=tenant_id,
+                outcome=outcome, reason=reason, before=before,
             )
-            return TenantResponse(tenant=_tenant(updated))
+            raise
 
 
 def _tenant(row: dict) -> Tenant:
@@ -292,6 +371,18 @@ def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value.replace(tzinfo=UTC)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _reason(value: str) -> str:
+    return value[:500]
+
+
+def _version_reason(expected: int, actual: int | None) -> str:
+    return f"VERSION_CONFLICT:expected={expected},actual={actual}"
 
 
 def _not_found() -> TenantError:
