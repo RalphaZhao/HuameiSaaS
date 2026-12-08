@@ -1,0 +1,16 @@
+{
+  "artifact": "平台与租户管理后台_本地HTML原型",
+  "html_bytes": 125821,
+  "html_sha256": "50cd4fbd2f06e2a4d01ca6bf3e512eada874f2290775dabb80848a0b37db883d",
+  "version": "1.2",
+  "platform_top_level_pages": 6,
+  "tenant_detail_tabs": [
+    "服务资料",
+    "机构与部门",
+    "租户成员"
+  ],
+  "stories_mapped": 66,
+  "local_logic_tests_passed": 31,
+  "backend_acceptance": "NOT_RUN",
+  "conversation_features": "EXCLUDED_BY_USER"
+}
