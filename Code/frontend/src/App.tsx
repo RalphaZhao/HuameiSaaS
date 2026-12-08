@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { HealthPanel } from './HealthPanel'
+import { LoginPage } from './LoginPage'
+import { SessionsPage } from './SessionsPage'
 import { Sidebar } from './Sidebar'
+import { ApiError, auth, authError, type Account } from './auth'
 import { groups, homePage, pages, type Page } from './pages'
 
 const storageKey = 'huamei.admin.tabs'
@@ -21,8 +24,68 @@ function readTabs(): Page[] {
 export function App() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  const [account, setAccount] = useState<Account>()
+  const [checking, setChecking] = useState(true)
+  const [attempt, setAttempt] = useState(0)
+  const [checkError, setCheckError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    auth.me(controller.signal).then(({ account }) => setAccount(account)).catch((failure: unknown) => {
+      if (controller.signal.aborted) return
+      if (!(failure instanceof ApiError && failure.status === 401)) setCheckError(authError(failure))
+    }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false)
+    })
+    return () => controller.abort()
+  }, [attempt])
+
+  const onExpired = useCallback(() => {
+    setAccount(undefined)
+    setNotice('会话已结束，请重新登录。')
+  }, [])
+
+  if (checking || checkError) return (
+    <main className="auth-screen">
+      <section className="panel auth-panel">
+        <p role={checkError ? 'alert' : 'status'}>{checkError || '正在检查登录状态'}</p>
+        {checkError && <button className="quiet-button" onClick={() => {
+          setChecking(true)
+          setCheckError('')
+          setAttempt((value) => value + 1)
+        }}>重试</button>}
+      </section>
+    </main>
+  )
+  if (!account && pathname !== '/login') return <Navigate to="/login" replace state={{ from: pathname }} />
+  if (!account) return <LoginPage notice={notice} onLogin={(nextAccount) => {
+    setNotice('')
+    setAccount(nextAccount)
+  }} />
+  if (pathname === '/login') return <PostLoginRedirect />
+  return <AdminShell account={account} onExpired={onExpired} onLogout={() => {
+    setAccount(undefined)
+    setNotice('')
+    navigate('/login', { replace: true })
+  }} />
+}
+
+function PostLoginRedirect() {
+  const { state } = useLocation()
+  const target = pages.find(({ path }) => path === state?.from) ?? homePage
+  return <Navigate to={target.path} replace />
+}
+
+function AdminShell({ account, onExpired, onLogout }: {
+  account: Account; onExpired: () => void; onLogout: () => void
+}) {
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
   const current = pages.find(({ path }) => path === pathname)
   const [tabs, setTabs] = useState(readTabs)
+  const [logoutPending, setLogoutPending] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
 
   useEffect(() => {
     if (current) setTabs((previous) => previous.includes(current) ? previous : [...previous, current])
@@ -47,6 +110,20 @@ export function App() {
     setTabs(openTabs.filter((tab) => tab !== page))
   }
 
+  async function logout() {
+    setLogoutPending(true)
+    setLogoutError('')
+    try {
+      await auth.logout()
+      onLogout()
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired()
+      else setLogoutError(authError(failure))
+    } finally {
+      setLogoutPending(false)
+    }
+  }
+
   return (
     <div className="shell flex min-h-screen">
       <Sidebar page={current} />
@@ -54,8 +131,12 @@ export function App() {
         <header className="header flex items-center justify-between gap-3">
           <nav aria-label="面包屑">{group?.name} <span aria-hidden="true"> / </span> <strong>{current.title}</strong></nav>
           <details className="user-menu">
-            <summary>访客</summary>
-            <div>当前以访客身份浏览</div>
+            <summary>{account.displayName}</summary>
+            <div>
+              <p>{account.username}</p>
+              <button className="quiet-button" disabled={logoutPending} onClick={logout}>退出登录</button>
+              {logoutError && <p className="auth-error" role="alert">{logoutError}</p>}
+            </div>
           </details>
         </header>
         <nav className="tab-bar flex flex-wrap items-center gap-2" aria-label="已打开页面">
@@ -71,7 +152,9 @@ export function App() {
         </nav>
         <main className="content">
           <h1>{current.title}</h1>
-          {current.name === 'health' ? <HealthPanel /> : (
+          {current.name === 'health' && <HealthPanel />}
+          {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
+          {current.name === 'overview' && (
             <section className="panel" aria-labelledby="overview-title">
               <h2 id="overview-title">管理后台</h2>
               <Link className="primary-button inline-block" to="/health">查看服务健康</Link>

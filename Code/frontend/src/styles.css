@@ -97,6 +97,27 @@ button:disabled { opacity: 0.55; }
 .status.healthy { color: #146446; }
 .status.unavailable { color: #a03830; }
 
+.auth-screen { display: grid; min-height: 100vh; place-items: center; padding: 20px; }
+.auth-panel { width: min(100%, 400px); }
+.auth-panel h1 { margin-bottom: 18px; font-size: 25px; font-weight: 700; }
+.auth-form { display: grid; gap: 14px; }
+.auth-form label { display: grid; gap: 5px; }
+.auth-form input, .auth-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #9fb1c4;
+  border-radius: 6px;
+}
+.auth-form textarea { min-height: 80px; }
+.auth-error { color: #a03830; }
+.sessions-panel { max-width: 1060px; }
+.sessions-table { margin-block: 14px; overflow: auto; }
+.sessions-table table { width: 100%; text-align: left; font-size: 14px; }
+.sessions-table th, .sessions-table td { padding: 10px; border-bottom: 1px solid #dce6f0; }
+.sessions-table td:first-child { min-width: 160px; overflow-wrap: anywhere; }
+.sessions-table td:last-child { white-space: nowrap; }
+.revoke-form { max-width: 460px; margin-block: 14px; }
+
 @media (prefers-reduced-motion: reduce) {
   .sidebar, .brand span { transition: none; }
 }
