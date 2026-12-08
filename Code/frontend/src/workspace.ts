@@ -132,6 +132,12 @@ export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
     securityPages.push({ path: '/tenant/roles', title: '角色与权限', name: 'tenant-roles' })
   }
   securityPages.push({ path: '/tenant/sessions', title: '本人会话', name: 'tenant-sessions' })
+  if (permissions.actions.some((action) => action === 'tenant.security.policy.read' || action === 'security.policy.read')) {
+    securityPages.push({ path: '/tenant/security', title: '安全策略', name: 'tenant-security' })
+  }
+  if (permissions.actions.some((action) => action === 'tenant.audit.read' || action === 'audit.read')) {
+    securityPages.push({ path: '/tenant/audit', title: '操作记录', name: 'tenant-audit' })
+  }
   groups.push({ name: '成员与安全', icon: 'users', pages: securityPages })
   return groups
 }

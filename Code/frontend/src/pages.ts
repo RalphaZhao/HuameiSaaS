@@ -26,7 +26,11 @@ export const groups: MenuGroup[] = [
   {
     name: '登录与安全',
     icon: 'shield',
-    pages: [{ path: '/sessions', title: '登录会话', name: 'sessions' }],
+    pages: [
+      { path: '/sessions', title: '登录会话', name: 'sessions' },
+      { path: '/platform/security', title: '安全策略', name: 'platform-security' },
+      { path: '/platform/audit', title: '操作记录', name: 'platform-audit' },
+    ],
   },
   {
     name: '平台账号',
