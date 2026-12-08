@@ -1,14 +1,18 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { passwordPolicyMessage, passwordValid } from './access'
 import { ApiError } from './auth'
 import {
   accountApi,
   roleApi,
   type AccountFilters,
+  type AccountRoleBindingInput,
   type AccountList,
   type PlatformAccount,
   type PlatformAccountStatus,
   type Role,
+  type RoleSummary,
 } from './governance'
+import { IdempotencyKeys } from './idempotency'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 
 const pageSize = 20
@@ -29,14 +33,18 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
   const [revision, setRevision] = useState(0)
   const [selected, setSelected] = useState<PlatformAccount>()
   const [creating, setCreating] = useState(false)
-  const [form, setForm] = useState({ username: '', displayName: '', contact: '', roleIds: [] as string[] })
+  const [form, setForm] = useState({
+    username: '', displayName: '', contact: '', initialPassword: '', passwordConfirmation: '', roleIds: [] as string[],
+  })
   const [profile, setProfile] = useState({ displayName: '', contact: '' })
-  const [bindingRoleIds, setBindingRoleIds] = useState<string[]>([])
+  const [bindings, setBindings] = useState<AccountRoleBindingInput[]>([])
+  const [bindingRoleChoices, setBindingRoleChoices] = useState<RoleSummary[]>([])
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [conflict, setConflict] = useState(false)
+  const idempotency = useRef(new IdempotencyKeys())
 
   useEffect(() => {
     const controller = new AbortController()
@@ -79,7 +87,12 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
       const detail = await accountApi.detail(account.id)
       setSelected(detail)
       setProfile({ displayName: detail.displayName, contact: detail.contact })
-      setBindingRoleIds(detail.roles.filter((binding) => binding.status === 'active').map((binding) => binding.role.id))
+      setBindingRoleChoices(detail.bindings.map((binding) => binding.role))
+      setBindings(detail.bindings.map((binding) => ({
+        roleId: binding.role.id, tenantId: binding.tenantId, scopeType: binding.scopeType,
+        organizationId: binding.organizationId, storeId: binding.storeId, departmentId: binding.departmentId,
+        status: binding.status,
+      })))
     } catch (failure) {
       handleTenantError(failure, onExpired, setActionError)
     }
@@ -88,15 +101,25 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
   async function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
+    if (!passwordValid(form.initialPassword)) {
+      setActionError(passwordPolicyMessage)
+      return
+    }
+    if (form.initialPassword !== form.passwordConfirmation) {
+      setActionError('两次输入的初始密码不一致。')
+      return
+    }
     setBusy(true)
     clearAction()
     try {
-      const created = await accountApi.create({
+      const body = {
         username: form.username.trim(), displayName: form.displayName.trim(),
-        contact: form.contact.trim(), roleIds: form.roleIds,
-      })
+        contact: form.contact.trim(), initialPassword: form.initialPassword, roleIds: form.roleIds,
+      }
+      const created = await accountApi.create(body, idempotency.current.keyFor(body))
       setCreating(false)
-      setForm({ username: '', displayName: '', contact: '', roleIds: [] })
+      idempotency.current.clear()
+      setForm({ username: '', displayName: '', contact: '', initialPassword: '', passwordConfirmation: '', roleIds: [] })
       setSelected(created)
       setRevision((value) => value + 1)
       setNotice('平台账号已创建。')
@@ -114,7 +137,8 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     setBusy(true)
     clearAction()
     try {
-      const updated = await accountApi.update(selected.id, profile.displayName.trim(), profile.contact.trim(), selected.version)
+      const body = { displayName: profile.displayName.trim(), contact: profile.contact.trim(), version: selected.version }
+      const updated = await accountApi.update(selected.id, body.displayName, body.contact, body.version, idempotency.current.keyFor(body))
       setSelected(updated)
       setRevision((value) => value + 1)
       setNotice('账号资料已更新。')
@@ -138,7 +162,8 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     setBusy(true)
     clearAction()
     try {
-      const updated = await accountApi.changeStatus(selected.id, selected.version, target, submittedReason)
+      const body = { version: selected.version, status: target, reason: submittedReason }
+      const updated = await accountApi.changeStatus(selected.id, body.version, body.status, body.reason, idempotency.current.keyFor(body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -162,9 +187,8 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     setBusy(true)
     clearAction()
     try {
-      const updated = await accountApi.bindRoles(selected.id, selected.version, bindingRoleIds.map((id) => ({
-        roleId: id, scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null,
-      })), submittedReason)
+      const body = { version: selected.version, bindings, reason: submittedReason }
+      const updated = await accountApi.bindRoles(selected.id, body.version, body.bindings, body.reason, idempotency.current.keyFor(body))
       setSelected(updated)
       setReason('')
       setRevision((value) => value + 1)
@@ -181,6 +205,19 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
     return values.includes(id) ? values.filter((value) => value !== id) : [...values, id]
   }
 
+  function updateBinding(index: number, next: Partial<AccountRoleBindingInput>) {
+    setBindings((current) => current.map((binding, position) => position === index ? { ...binding, ...next } : binding))
+  }
+
+  function addBinding() {
+    setBindings((current) => [...current, {
+      roleId: '', tenantId: null, scopeType: 'tenant', organizationId: null,
+      storeId: null, departmentId: null, status: 'active',
+    }])
+  }
+
+  const bindingRoles = [...roles.map((role) => ({ id: role.id, code: role.code, name: role.name, surface: role.surface, version: role.version })), ...bindingRoleChoices]
+    .filter((role, index, all) => all.findIndex((item) => item.id === role.id) === index)
   return (
     <section className="panel governance-page" aria-labelledby="accounts-heading">
       <div className="panel-heading"><div><p className="eyebrow">平台身份治理</p><h2 id="accounts-heading">平台账号</h2></div>
@@ -240,10 +277,34 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
               onChange={(event) => setProfile({ ...profile, contact: event.target.value })} /></label></div>
           <button className="primary-button" disabled={busy}>保存资料</button></form>}
         {permissions.canBindRoles && <form className="auth-form member-action" onSubmit={bindRoles}>
-          <h4>平台角色绑定</h4><div className="role-checkboxes">{roles.map((role) => <label key={role.id}>
-            <input type="checkbox" checked={bindingRoleIds.includes(role.id)} disabled={busy}
-              onChange={() => setBindingRoleIds(toggleRole(bindingRoleIds, role.id))} />{role.name}
-          </label>)}</div>
+          <h4>平台角色绑定</h4>
+          <p className="form-hint">编辑时完整保留租户、授权范围与绑定状态；全局平台角色必须保持 tenantId 为空。</p>
+          <div className="binding-list">{bindings.map((binding, index) => <div className="binding-row" key={`${binding.roleId}-${index}`}>
+            <label>角色<select required value={binding.roleId} disabled={busy}
+              onChange={(event) => updateBinding(index, { roleId: event.target.value })}>
+              <option value="">请选择角色</option>{bindingRoles.map((role) => <option key={role.id} value={role.id}>{role.name}（{role.code}）</option>)}
+            </select></label>
+            <label>租户 ID<input value={binding.tenantId ?? ''} disabled={busy} placeholder="全局角色留空"
+              onChange={(event) => updateBinding(index, { tenantId: event.target.value.trim() || null })} /></label>
+            <label>范围类型<select value={binding.scopeType} disabled={busy}
+              onChange={(event) => updateBinding(index, { scopeType: event.target.value as AccountRoleBindingInput['scopeType'] })}>
+              <option value="tenant">租户</option><option value="organization">机构</option>
+              <option value="store">门店</option><option value="department">部门</option>
+            </select></label>
+            <label>机构 ID<input value={binding.organizationId ?? ''} disabled={busy}
+              onChange={(event) => updateBinding(index, { organizationId: event.target.value.trim() || null })} /></label>
+            <label>门店 ID<input value={binding.storeId ?? ''} disabled={busy}
+              onChange={(event) => updateBinding(index, { storeId: event.target.value.trim() || null })} /></label>
+            <label>部门 ID<input value={binding.departmentId ?? ''} disabled={busy}
+              onChange={(event) => updateBinding(index, { departmentId: event.target.value.trim() || null })} /></label>
+            <label>状态<select value={binding.status} disabled={busy}
+              onChange={(event) => updateBinding(index, { status: event.target.value === 'revoked' ? 'revoked' : 'active' })}>
+              <option value="active">有效</option><option value="revoked">已撤销</option>
+            </select></label>
+            <button type="button" className="quiet-button" disabled={busy}
+              onClick={() => setBindings((current) => current.filter((_, position) => position !== index))}>移除</button>
+          </div>)}</div>
+          <button type="button" className="quiet-button" disabled={busy} onClick={addBinding}>新增角色绑定</button>
           <label>绑定原因<input required value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
           <button className="primary-button" disabled={busy}>保存角色绑定</button></form>}
         {permissions.canChangeStatus && <form className="auth-form member-action" onSubmit={changeStatus}>
@@ -266,7 +327,12 @@ export function PlatformAccountsPage({ onExpired }: { onExpired: () => void }) {
             <label>显示名称<input required value={form.displayName} disabled={busy}
               onChange={(event) => setForm({ ...form, displayName: event.target.value })} /></label>
             <label>联系方式<input required value={form.contact} disabled={busy}
-              onChange={(event) => setForm({ ...form, contact: event.target.value })} /></label></div>
+              onChange={(event) => setForm({ ...form, contact: event.target.value })} /></label>
+            <label>初始密码<input required type="password" autoComplete="new-password" value={form.initialPassword} disabled={busy}
+              onChange={(event) => setForm({ ...form, initialPassword: event.target.value })} /></label>
+            <label>确认初始密码<input required type="password" autoComplete="new-password" value={form.passwordConfirmation} disabled={busy}
+              onChange={(event) => setForm({ ...form, passwordConfirmation: event.target.value })} /></label></div>
+          <p className="form-hint">{passwordPolicyMessage}。</p>
           <div className="role-checkboxes">{roles.map((role) => <label key={role.id}>
             <input type="checkbox" checked={form.roleIds.includes(role.id)} disabled={busy}
               onChange={() => setForm({ ...form, roleIds: toggleRole(form.roleIds, role.id) })} />{role.name}

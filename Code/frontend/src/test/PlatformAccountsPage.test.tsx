@@ -17,7 +17,8 @@ const role: Role = {
 const account: PlatformAccount = {
   id: 'account-1', username: 'admin.one', displayName: '管理员一', contact: '13900000000',
   status: 'active', authEpoch: 7, version: 3, lastAdmin: true,
-  roles: [{ role, scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null, status: 'active' }],
+  roles: [{ id: 'binding-1', role, tenantId: null, scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null, status: 'active' }],
+  bindings: [{ id: 'binding-1', role, tenantId: null, scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null, status: 'active' }],
   createdAt: '2026-12-01T00:00:00Z', lastLoginAt: null,
 }
 
@@ -41,7 +42,7 @@ describe('PlatformAccountsPage', () => {
       async (input, init) => {
         const url = String(input)
         if (url.startsWith('/api/platform/accounts?')) return response(200, accountList())
-        if (url.startsWith('/api/platform/roles?')) return response(200, roleList())
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
         if (url === '/api/platform/accounts' && init?.method === 'POST') return response(409, { code: 'ACCOUNT_CONFLICT' })
         throw new Error('未预期的请求：' + url)
       },
@@ -57,11 +58,27 @@ describe('PlatformAccountsPage', () => {
     await user.type(screen.getByLabelText('账号'), 'new.admin')
     await user.type(screen.getByLabelText('显示名称'), '新管理员')
     await user.type(screen.getByLabelText('联系方式'), '13800000000')
+    await user.type(screen.getByLabelText('初始密码'), 'SecurePass123!')
+    await user.type(screen.getByLabelText('确认初始密码'), 'SecurePass123!')
     await user.click(screen.getByLabelText('平台管理员'))
     await user.click(screen.getByRole('button', { name: '创建账号' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('平台账号已存在')
     expect(screen.getByLabelText('账号')).toHaveValue('new.admin')
+    await user.click(screen.getByRole('button', { name: '创建账号' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(2))
+    const posts = fetchMock.mock.calls.filter((call) => call[1]?.method === 'POST')
+    const firstKey = new Headers(posts[0][1]?.headers).get('Idempotency-Key')
+    const secondKey = new Headers(posts[1][1]?.headers).get('Idempotency-Key')
+    expect(firstKey).toBe(secondKey)
+    const contact = screen.getByLabelText('联系方式')
+    await user.clear(contact)
+    await user.type(contact, '13700000000')
+    await user.click(screen.getByRole('button', { name: '创建账号' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(3))
+    const postsAfterChange = fetchMock.mock.calls.filter((call) => call[1]?.method === 'POST')
+    const thirdKey = new Headers(postsAfterChange[2][1]?.headers).get('Idempotency-Key')
+    expect(thirdKey).not.toBe(firstKey)
   })
 
   it('创建账号时提交所选平台角色', async () => {
@@ -69,7 +86,7 @@ describe('PlatformAccountsPage', () => {
       async (input, init) => {
         const url = String(input)
         if (url.startsWith('/api/platform/accounts?')) return response(200, accountList())
-        if (url.startsWith('/api/platform/roles?')) return response(200, roleList())
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
         if (url === '/api/platform/accounts' && init?.method === 'POST') return response(201, account)
         throw new Error('未预期的请求：' + url)
       },
@@ -82,11 +99,40 @@ describe('PlatformAccountsPage', () => {
     await user.type(screen.getByLabelText('账号'), 'new.admin')
     await user.type(screen.getByLabelText('显示名称'), '新管理员')
     await user.type(screen.getByLabelText('联系方式'), '13800000000')
+    await user.type(screen.getByLabelText('初始密码'), 'SecurePass123!')
+    await user.type(screen.getByLabelText('确认初始密码'), 'SecurePass123!')
     await user.click(screen.getByLabelText('平台管理员'))
     await user.click(screen.getByRole('button', { name: '创建账号' }))
 
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => call[0] === '/api/platform/accounts' && call[1]?.method === 'POST')).toBe(true))
     const call = fetchMock.mock.calls.find((entry) => entry[0] === '/api/platform/accounts' && entry[1]?.method === 'POST')!
-    expect(JSON.parse(String(call[1]?.body))).toMatchObject({ username: 'new.admin', displayName: '新管理员', roleIds: ['role-1'] })
+    expect(JSON.parse(String(call[1]?.body))).toMatchObject({ username: 'new.admin', displayName: '新管理员', initialPassword: 'SecurePass123!', roleIds: ['role-1'] })
+  })
+
+  it('编辑账号角色时完整保留租户和范围绑定', async () => {
+    const scopedBinding = {
+      id: 'binding-scoped', role, tenantId: 'tenant-1', scopeType: 'store',
+      organizationId: 'organization-1', storeId: 'store-1', departmentId: null, status: 'revoked',
+    }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url.startsWith('/api/platform/accounts?')) return response(200, accountList())
+        if (url.startsWith('/api/access/roles?')) return response(200, roleList())
+        if (url === '/api/platform/accounts/account-1') return response(200, {
+          ...account, roles: [scopedBinding], bindings: [scopedBinding],
+        })
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<PlatformAccountsPage onExpired={vi.fn()} />)
+
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    expect(await screen.findByLabelText('租户 ID')).toHaveValue('tenant-1')
+    expect(screen.getByLabelText('机构 ID')).toHaveValue('organization-1')
+    expect(screen.getByLabelText('门店 ID')).toHaveValue('store-1')
+    expect(screen.getByLabelText('部门 ID')).toHaveValue('')
   })
 })
