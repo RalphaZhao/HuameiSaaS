@@ -1,0 +1,307 @@
+import hashlib
+import math
+import re
+import secrets
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from argon2.exceptions import InvalidHashError, VerificationError
+
+from app.database import Database
+from app.database.tenant_auth import TenantAuthRepository
+from app.models.access import (
+    InvitationActivateRequest,
+    InvitationVerifyRequest,
+    InvitationVerifyResponse,
+    TenantAccessResponse,
+    TenantAccount,
+    TenantContext,
+    TenantLoginRequest,
+    TenantSession,
+    TenantSessionsResponse,
+)
+from app.services.access import (
+    IDLE_TIMEOUT,
+    LOGIN_LIMIT,
+    LOGIN_WINDOW,
+    SESSION_LIFETIME,
+    AccessContext,
+    AccessError,
+    access_permissions,
+    audit_success,
+    now_utc,
+    record_failure,
+    utc,
+    visible_scope_models,
+)
+from app.services.auth import PASSWORDS
+from app.services.tenancy_rules import normalize_code, normalize_username
+
+
+_TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_-]{43}")
+_DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(32))
+_VALID_TENANT_STATUSES = {"trial", "active"}
+
+
+class TenantAuthService:
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def login(
+        self, data: TenantLoginRequest, user_agent: str | None, request_id: str,
+    ) -> tuple[TenantAccessResponse, str]:
+        tenant_code = normalize_code(data.tenant_code)
+        username = normalize_username(data.username)
+        login_key = _digest(f"{tenant_code}\0{username}")
+        error: AccessError | None = None
+        with self._database.transaction() as connection:
+            repository = TenantAuthRepository(connection)
+            limit = repository.lock_login_limit(login_key, now_utc())
+            now = now_utc()
+            start = limit["window_started_at"]
+            count = limit["failure_count"]
+            if start + LOGIN_WINDOW <= now:
+                start, count = now, 0
+            if count >= LOGIN_LIMIT:
+                retry_after = max(1, math.ceil((start + LOGIN_WINDOW - now).total_seconds()))
+                error = AccessError(
+                    429, "TENANT_LOGIN_RATE_LIMITED", "尝试次数过多，请稍后再试", retry_after=retry_after,
+                )
+            else:
+                member = repository.find_login_member(tenant_code, username)
+                if member:
+                    failure_member_id = member["member_id"]
+                    failure_tenant_id = member["tenant_id"]
+                password_hash = member["password_hash"] if member and member["password_hash"] else _DUMMY_HASH
+                password_valid = _verify(password_hash, data.password)
+                tenant_valid = False
+                if member:
+                    tenant_valid = (
+                        member["tenant_status"] in _VALID_TENANT_STATUSES
+                        and member["valid_from"] <= now.date() <= member["valid_until"]
+                    )
+                if member and member["member_status"] == "active" and password_valid and tenant_valid:
+                    token = secrets.token_urlsafe(32)
+                    session_id = str(uuid4())
+                    repository.save_login_limit(login_key, now, 0)
+                    repository.create_session(
+                        session_id, member["tenant_id"], member["member_id"], _digest(token),
+                        user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                    )
+                    actions = repository.resolve_actions(member["tenant_id"], member["member_id"], now)
+                    scopes = visible_scope_models(
+                        repository.visible_scopes(member["tenant_id"], member["member_id"], now),
+                    )
+                    repository.audit(
+                        request_id, "tenant", member["member_id"], None, member["tenant_id"],
+                        "tenant.login", "tenant_member", member["member_id"], "success", now,
+                    )
+                    return _access_response(member, actions, scopes), token
+                if count == 0:
+                    start = now
+                repository.save_login_limit(login_key, start, count + 1)
+                repository.audit(
+                    request_id, "tenant", member["member_id"] if member else None, None,
+                    member["tenant_id"] if member else None, "tenant.login", "tenant", tenant_code,
+                    "denied", now, reason="INVALID_CREDENTIALS",
+                )
+                error = AccessError(401, "INVALID_CREDENTIALS", "租户、账号或密码错误")
+        if error is not None:
+            raise error
+        raise AccessError(401, "INVALID_CREDENTIALS", "租户、账号或密码错误")
+
+    def me(self, token: str | None) -> TenantAccessResponse:
+        with self._database.transaction() as connection:
+            context = self.require_session(TenantAuthRepository(connection), token)
+            row = _context_row(context)
+            return _access_response(row, set(context.actions), list(context.scopes))
+
+    def sessions(self, token: str | None) -> TenantSessionsResponse:
+        with self._database.transaction() as connection:
+            repository = TenantAuthRepository(connection)
+            context = self.require_session(repository, token)
+            now = now_utc()
+            return TenantSessionsResponse(items=[
+                TenantSession(
+                    id=row["id"], created_at=utc(row["created_at"]),
+                    last_seen_at=utc(row["last_seen_at"]), expires_at=utc(row["expires_at"]),
+                    user_agent=row["user_agent"], current=row["id"] == context.session_id,
+                )
+                for row in repository.list_sessions(
+                    context.tenant_id, context.member_id, now, now - IDLE_TIMEOUT,
+                )
+            ])
+
+    def revoke(self, token: str | None, session_id: str, reason: str, request_id: str) -> bool:
+        with self._database.transaction() as connection:
+            repository = TenantAuthRepository(connection)
+            context = self.require_session(repository, token)
+            target = repository.find_owned_session(context.tenant_id, context.member_id, session_id)
+            if target is None:
+                raise AccessError(404, "SESSION_NOT_FOUND", "未找到该会话")
+            now = now_utc()
+            if target["revoked_at"] is None:
+                repository.revoke_session(session_id, now)
+                repository.audit(
+                    request_id, "tenant", context.member_id, None, context.tenant_id,
+                    "tenant.session.revoke", "tenant_session", session_id, "success", now,
+                    reason=reason,
+                )
+            return context.session_id == session_id
+
+    def logout(self, token: str | None, request_id: str) -> None:
+        with self._database.transaction() as connection:
+            repository = TenantAuthRepository(connection)
+            context = self.require_session(repository, token)
+            now = now_utc()
+            repository.revoke_session(context.session_id, now)
+            repository.audit(
+                request_id, "tenant", context.member_id, None, context.tenant_id,
+                "tenant.logout", "tenant_session", context.session_id, "success", now,
+            )
+
+    def verify_invitation(self, data: InvitationVerifyRequest, request_id: str) -> InvitationVerifyResponse:
+        try:
+            with self._database.transaction() as connection:
+                row = TenantAuthRepository(connection).find_invitation_by_hash(_digest(data.token))
+                _validate_invitation(row)
+                return InvitationVerifyResponse(
+                    tenant=TenantContext(
+                        id=row["tenant_id"], code=row["tenant_code"], name=row["tenant_name"],
+                        status=row["tenant_status"],
+                    ),
+                    username=row["username"], display_name=row["display_name"],
+                    expires_at=utc(row["expires_at"]),
+                )
+        except AccessError as error:
+            record_failure(
+                self._database, request_id=request_id, action="tenant.invitation.verify",
+                target_type="tenant_invitation", target_id=_digest(data.token).hex(),
+                outcome="rejected", reason=error.code,
+            )
+            raise
+
+    def activate(
+        self, data: InvitationActivateRequest, user_agent: str | None, request_id: str,
+    ) -> tuple[TenantAccessResponse, str]:
+        try:
+            with self._database.transaction() as connection:
+                repository = TenantAuthRepository(connection)
+                row = repository.find_invitation_by_hash(_digest(data.token))
+                _validate_invitation(row)
+                now = now_utc()
+                repository.activate_invitation(
+                    row["id"], row["tenant_id"], row["member_id"], PASSWORDS.hash(data.password), now,
+                )
+                token = secrets.token_urlsafe(32)
+                session_id = str(uuid4())
+                repository.create_session(
+                    session_id, row["tenant_id"], row["member_id"], _digest(token),
+                    user_agent[:255] if user_agent else None, now, now + SESSION_LIFETIME,
+                )
+                actions = repository.resolve_actions(row["tenant_id"], row["member_id"], now)
+                scopes = visible_scope_models(
+                    repository.visible_scopes(row["tenant_id"], row["member_id"], now),
+                )
+                repository.audit(
+                    request_id, "tenant", row["member_id"], None, row["tenant_id"],
+                    "tenant.invitation.activate", "tenant_invitation", row["id"], "success", now,
+                )
+                member = {
+                    "tenant_id": row["tenant_id"], "tenant_code": row["tenant_code"],
+                    "tenant_name": row["tenant_name"], "tenant_status": row["tenant_status"],
+                    "member_id": row["member_id"], "username": row["username"],
+                    "display_name": row["display_name"],
+                }
+                return _access_response(member, actions, scopes), token
+        except AccessError as error:
+            record_failure(
+                self._database, request_id=request_id, action="tenant.invitation.activate",
+                target_type="tenant_invitation", target_id=_digest(data.token).hex(),
+                outcome="rejected", reason=error.code,
+            )
+            raise
+
+    @classmethod
+    def require_session(cls, repository: TenantAuthRepository, token: str | None) -> AccessContext:
+        if not token or not _TOKEN_PATTERN.fullmatch(token):
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        owner = repository.find_session_owner(_digest(token))
+        if owner is None:
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        member = repository.lock_member(owner["tenant_id"], owner["member_id"])
+        if member is None or member["status"] != "active":
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        now = now_utc()
+        if (
+            member["tenant_status"] not in _VALID_TENANT_STATUSES
+            or not member["valid_from"] <= now.date() <= member["valid_until"]
+        ):
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        session = repository.find_owned_session(owner["tenant_id"], owner["member_id"], owner["id"])
+        if (
+            session is None or session["revoked_at"] is not None or session["expires_at"] <= now
+            or session["last_seen_at"] <= now - IDLE_TIMEOUT
+        ):
+            raise AccessError(401, "UNAUTHENTICATED", "请重新登录")
+        repository.touch_session(session["id"], now)
+        actions = frozenset(repository.resolve_actions(owner["tenant_id"], owner["member_id"], now))
+        scopes = tuple(visible_scope_models(
+            repository.visible_scopes(owner["tenant_id"], owner["member_id"], now),
+        ))
+        return AccessContext(
+            tenant_id=member["tenant_id"], tenant_code=member["tenant_code"],
+            tenant_name=member["tenant_name"], tenant_status=member["tenant_status"],
+            member_id=member["member_id"], username=member["username"],
+            display_name=member["display_name"], actions=actions, scopes=scopes,
+            session_id=session["id"],
+        )
+
+
+def _access_response(member: dict, actions: set[str] | frozenset[str], scopes: list) -> TenantAccessResponse:
+    return TenantAccessResponse(
+        account=TenantAccount(
+            id=member["member_id"], username=member["username"], display_name=member["display_name"],
+        ),
+        tenant=TenantContext(
+            id=member["tenant_id"], code=member["tenant_code"], name=member["tenant_name"],
+            status=member["tenant_status"],
+        ),
+        permissions=access_permissions(actions),
+        visible_scopes=scopes,
+    )
+
+
+def _context_row(context: AccessContext) -> dict:
+    return {
+        "tenant_id": context.tenant_id, "tenant_code": context.tenant_code,
+        "tenant_name": context.tenant_name, "tenant_status": context.tenant_status,
+        "member_id": context.member_id, "username": context.username,
+        "display_name": context.display_name,
+    }
+
+
+def _validate_invitation(row: dict | None) -> None:
+    if row is None:
+        raise AccessError(404, "INVITATION_INVALID", "邀请无效")
+    if row["status"] == "revoked" or row["revoked_at"] is not None:
+        raise AccessError(410, "INVITATION_REVOKED", "邀请已撤销")
+    if row["status"] == "accepted" or row["used_at"] is not None:
+        raise AccessError(409, "INVITATION_USED", "邀请已使用")
+    if row["status"] == "expired" or row["expires_at"] <= now_utc():
+        raise AccessError(410, "INVITATION_EXPIRED", "邀请已过期")
+    if row["status"] != "pending" or row["member_status"] != "invited":
+        raise AccessError(409, "INVITATION_USED", "邀请已使用")
+    if row["tenant_status"] not in _VALID_TENANT_STATUSES:
+        raise AccessError(404, "INVITATION_INVALID", "邀请无效")
+
+
+def _verify(password_hash: str, password: str) -> bool:
+    try:
+        return PASSWORDS.verify(password_hash, password)
+    except (InvalidHashError, VerificationError):
+        return False
+
+
+def _digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
