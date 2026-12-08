@@ -124,6 +124,7 @@ export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {
   const securityPages: Page[] = []
   if (permissions.canReadMembers) {
     securityPages.push({ path: '/tenant/members', title: '成员与账号', name: 'tenant-members' })
+    securityPages.push({ path: '/tenant/effective-permissions', title: '有效权限检查', name: 'tenant-effective-permissions' })
   }
   securityPages.push({ path: '/tenant/sessions', title: '本人会话', name: 'tenant-sessions' })
   groups.push({ name: '成员与安全', icon: 'users', pages: securityPages })

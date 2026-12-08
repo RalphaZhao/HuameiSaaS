@@ -29,6 +29,19 @@ export const groups: MenuGroup[] = [
     pages: [{ path: '/sessions', title: '登录会话', name: 'sessions' }],
   },
   {
+    name: '平台账号',
+    icon: 'users',
+    pages: [{ path: '/platform/accounts', title: '平台账号', name: 'platform-accounts' }],
+  },
+  {
+    name: '角色与权限',
+    icon: 'shield',
+    pages: [
+      { path: '/platform/roles', title: '角色与权限', name: 'platform-roles' },
+      { path: '/platform/effective-permissions', title: '有效权限检查', name: 'platform-effective-permissions' },
+    ],
+  },
+  {
     name: '租户管理',
     icon: 'building',
     pages: [{ path: '/tenants', title: '入驻租户', name: 'tenants' }],

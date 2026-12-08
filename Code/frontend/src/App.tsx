@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
+import { EffectivePermissionsPage } from './EffectivePermissionsPage'
 import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
 import { OverviewPage } from './OverviewPage'
+import { PlatformAccountsPage } from './PlatformAccountsPage'
+import { PlatformEffectivePermissionsPage } from './PlatformEffectivePermissionsPage'
+import { RolesPage } from './RolesPage'
 import { SessionsPage, type SessionApi } from './SessionsPage'
 import { TenantsPage } from './TenantsPage'
 import { WorkspaceShell } from './WorkspaceShell'
 import { accessError, tenantAuth } from './access'
-import { ApiError, auth, authError, type Account } from './auth'
+import { ApiError, auth, authError, subscribeAuthEpochStale, type Account } from './auth'
 import { groups as platformGroups, homePage as platformHome, pages as platformPages } from './pages'
 import { canCreateOrganization, hasAction, memberActions, tenantGroups, tenantHomePage, workspaceApi, type TenantWorkspace } from './workspace'
 
@@ -63,6 +67,8 @@ export function App() {
   const [checkError, setCheckError] = useState('')
   const [checkedDomain, setCheckedDomain] = useState<SessionDomain>()
   const [notice, setNotice] = useState('')
+  const sessionRef = useRef<WorkspaceSession | undefined>(undefined)
+  const staleNoticeRef = useRef<'platform' | 'tenant' | undefined>(undefined)
   const domain = sessionDomain(pathname)
   const activationRoute = pathname === '/activate'
 
@@ -93,8 +99,23 @@ export function App() {
     return () => controller.abort()
   }, [activationRoute, attempt, domain])
 
+  useEffect(() => {
+    sessionRef.current = session
+  }, [session])
+
+  useEffect(() => subscribeAuthEpochStale((kind) => {
+    if (sessionRef.current?.kind !== kind) return
+    staleNoticeRef.current = kind
+    setSession(undefined)
+    setNotice(kind === 'tenant' ? '租户登录状态已更新，请重新登录。' : '平台登录状态已更新，请重新登录。')
+  }), [])
+
   const onExpired = useCallback((kind: 'platform' | 'tenant' = 'platform') => {
     setSession(undefined)
+    if (staleNoticeRef.current === kind) {
+      staleNoticeRef.current = undefined
+      return
+    }
     setNotice(kind === 'tenant' ? '租户会话已结束，请重新登录。' : '平台会话已结束，请重新登录。')
   }, [])
 
@@ -173,6 +194,9 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
       {current.name === 'health' && <HealthPanel />}
       {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
       {current.name === 'tenants' && <TenantsPage onExpired={onExpired} />}
+      {current.name === 'platform-accounts' && <PlatformAccountsPage onExpired={onExpired} />}
+      {current.name === 'platform-roles' && <RolesPage onExpired={onExpired} />}
+      {current.name === 'platform-effective-permissions' && <PlatformEffectivePermissionsPage onExpired={onExpired} />}
       {current.name === 'platform-overview' && (
         <OverviewPage audience="platform" account={account} quickLinks={platformQuickLinks} onExpired={onExpired} />
       )}
@@ -187,6 +211,7 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
   onLoggedOut: () => void
 }) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   const [workspace, setWorkspace] = useState<TenantWorkspace>()
   const [pending, setPending] = useState(true)
   const [error, setError] = useState('')
@@ -239,8 +264,15 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
 
   const groups = tenantGroups(workspace)
   const current = groups.flatMap((group) => group.pages).find((page) => page.path === pathname)
+  if (!current && ['/tenant/organizations', '/tenant/stores', '/tenant/departments', '/tenant/members', '/tenant/effective-permissions'].includes(pathname)) {
+    return <main className="content permission-screen"><section className="panel" role="alert">
+      <h1>无权限访问</h1><p>当前账号没有该页面所需的服务端读取权限。</p>
+      <button className="quiet-button" onClick={() => navigate(tenantHomePage.path)}>返回租户总览</button>
+    </section></main>
+  }
   if (!current) return <Navigate to={tenantHomePage.path} replace />
   const quickLinks = groups.flatMap((group) => group.pages).filter((page) => page.path !== tenantHomePage.path)
+  const memberScopes = [...workspace.scopeOptions, ...workspace.visibleScopes.filter((scope) => scope.scopeType === 'tenant')]
 
   return (
     <WorkspaceShell account={{ ...account, displayName: workspace.account.displayName }} groups={groups}
@@ -266,8 +298,11 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
           permissions={{ canRead: workspace.permissions.canReadDepartments, canManage: workspace.permissions.canManageDepartments }}
           visibleScopes={workspace.scopeOptions} onExpired={onExpired} />
       )}
+      {current.name === 'tenant-effective-permissions' && (
+        <EffectivePermissionsPage scope={{ kind: 'tenant' }} scopeOptions={workspace.scopeOptions} onExpired={onExpired} />
+      )}
       {current.name === 'tenant-members' && (
-        <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={workspace.scopeOptions} onExpired={onExpired}
+        <MemberManagement scope={{ kind: 'tenant' }} visibleScopes={memberScopes} onExpired={onExpired}
           permissions={{
             canRead: workspace.permissions.canReadMembers,
             canManage: workspace.permissions.canManageMembers,

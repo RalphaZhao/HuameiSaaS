@@ -122,4 +122,60 @@ describe('App dual-cookie routing', () => {
     expect(await screen.findByRole('heading', { name: '租户登录' })).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/auth/me')).toBe(true))
   })
+
+  it('平台 AUTH_EPOCH_STALE 只清理平台入口', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/auth/me') return response(200, { account: platformAccount })
+        if (url === '/api/platform/overview') return response(401, { code: 'AUTH_EPOCH_STALE', message: 'stale' })
+        if (url === '/api/tenant/auth/me') throw new Error('不应检查租户会话')
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={['/platform/overview']}><App /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: '平台登录' })).toBeInTheDocument()
+    expect(await screen.findByText('平台登录状态已更新，请重新登录。')).toBeInTheDocument()
+  })
+
+  it('租户 AUTH_EPOCH_STALE 只清理租户入口', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/auth/me') return response(200, tenantWorkspace)
+        if (url === '/api/tenant/workspace') return response(200, tenantWorkspace)
+        if (url === '/api/tenant/overview') return response(401, { code: 'AUTH_EPOCH_STALE', message: 'stale' })
+        if (url === '/api/auth/me') throw new Error('不应检查平台会话')
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={['/tenant/overview']}><App /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: '租户登录' })).toBeInTheDocument()
+    expect(await screen.findByText('租户登录状态已更新，请重新登录。')).toBeInTheDocument()
+  })
+
+  it('直接访问无权限租户页面时显示明确拒绝态', async () => {
+    const noReadWorkspace = {
+      ...tenantWorkspace,
+      permissions: {
+        ...tenantWorkspace.permissions,
+        canReadMembers: false,
+        canManageMembers: false,
+        actions: [],
+      },
+    }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url === '/api/tenant/auth/me') return response(200, noReadWorkspace)
+        if (url === '/api/tenant/workspace') return response(200, noReadWorkspace)
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter initialEntries={['/tenant/effective-permissions']}><App /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: '无权限访问' })).toBeInTheDocument()
+  })
 })
