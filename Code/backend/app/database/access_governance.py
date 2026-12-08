@@ -140,7 +140,7 @@ class AccessGovernanceRepository:
             return []
         placeholders = ", ".join(["%s"] * len(codes))
         return self._all(
-            f"SELECT id, code, name, description, is_high_risk FROM permission_actions "
+            f"SELECT id, code, name, description, scope_kind, is_high_risk FROM permission_actions "
             f"WHERE code IN ({placeholders}) ORDER BY code",
             tuple(codes),
         )

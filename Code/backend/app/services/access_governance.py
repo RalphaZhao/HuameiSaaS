@@ -85,7 +85,8 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> Role:
         with self._database.transaction() as connection:
-            actor, now = self._actor(connection, "platform", platform_token, tenant_token, ROLE_READ)
+            surface = "platform" if platform_token else "tenant"
+            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             row = repository.find_role(role_id, now)
             if row is None:
@@ -232,8 +233,9 @@ class AccessGovernanceService:
         actor = None
         try:
             with self._database.transaction() as connection:
+                surface = "platform" if platform_token else "tenant"
                 actor, now = self._actor(
-                    connection, "platform", platform_token, tenant_token, ROLE_MANAGE,
+                    connection, surface, platform_token, tenant_token, ROLE_MANAGE,
                 )
                 repository = AccessGovernanceRepository(connection)
                 role = repository.find_role(role_id, now)
@@ -272,7 +274,8 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleVersionList:
         with self._database.transaction() as connection:
-            actor, now = self._actor(connection, "platform", platform_token, tenant_token, ROLE_READ)
+            surface = "platform" if platform_token else "tenant"
+            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             role = repository.find_role(role_id, now)
             if role is None:
@@ -293,7 +296,8 @@ class AccessGovernanceService:
         self, role_id: str, platform_token: str | None, tenant_token: str | None,
     ) -> RoleMemberList:
         with self._database.transaction() as connection:
-            actor, now = self._actor(connection, "platform", platform_token, tenant_token, ROLE_READ)
+            surface = "platform" if platform_token else "tenant"
+            actor, now = self._actor(connection, surface, platform_token, tenant_token, ROLE_READ)
             repository = AccessGovernanceRepository(connection)
             role = repository.find_role(role_id, now)
             if role is None:
