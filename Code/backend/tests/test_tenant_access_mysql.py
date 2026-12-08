@@ -1,0 +1,468 @@
+import asyncio
+import json
+import os
+import secrets
+from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
+
+from app.cli import assign_platform_role, create_platform_account, issue_tenant_invitation, migrate
+from app.database import Database
+from app.main import create_app
+
+
+TEST_URL = os.getenv("HUAMEI_TEST_MYSQL_URL")
+ORIGIN = "http://127.0.0.1:5173"
+PLATFORM_COOKIE = "huamei_session"
+TENANT_COOKIE = "huamei_tenant_session"
+
+
+@skipUnless(TEST_URL, "设置 HUAMEI_TEST_MYSQL_URL 以在专用 MySQL 测试库执行")
+class TenantAccessMySQLTests(IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.database = Database(TEST_URL)
+        migrate(cls.database)
+
+    async def asyncSetUp(self) -> None:
+        self.delivery_temp = TemporaryDirectory()
+        self.addCleanup(self.delivery_temp.cleanup)
+        self.delivery_dir = Path(self.delivery_temp.name)
+        with patch.dict(os.environ, {
+            "HUAMEI_MYSQL_URL": TEST_URL,
+            "HUAMEI_AUTH_COOKIE_SECURE": "0",
+            "HUAMEI_AUTH_ORIGINS": ORIGIN,
+            "HUAMEI_INVITATION_DELIVERY_DIR": str(self.delivery_dir),
+            "HUAMEI_INVITATION_DELIVERY_PROVIDER": "controlled",
+        }):
+            self.app = create_app()
+        self.stack = AsyncExitStack()
+        self.addAsyncCleanup(self.stack.aclose)
+        self.password = "TenantPass!" + secrets.token_hex(6)
+        self.platform_username = "tenant-access-" + secrets.token_hex(6)
+        create_platform_account(self.database, self.platform_username, "租户访问测试", self.password)
+        assign_platform_role(self.database, self.platform_username, "platform_operator")
+        self.platform = await self.client()
+        login = await self.platform.post("/auth/platform/login", json={
+            "username": self.platform_username, "password": self.password,
+        })
+        self.assertEqual(login.status_code, 200, login.text)
+        self.platform_account_id = self.one(
+            "SELECT id FROM platform_accounts WHERE username = %s", (self.platform_username,),
+        )["id"]
+        result, payload = await self.create_tenant("base")
+        self.tenant_id = result["tenantId"]
+        self.initial_member_id = result["memberId"]
+        self.tenant_code = payload["tenant"]["code"]
+        role = self.one(
+            "SELECT id FROM tenant_roles WHERE tenant_id = %s AND code = 'tenant_admin'",
+            (self.tenant_id,),
+        )
+        self.role_id = role["id"]
+        self.initial_org_id = self.one(
+            "SELECT id FROM tenant_organizations WHERE tenant_id = %s ORDER BY created_at LIMIT 1",
+            (self.tenant_id,),
+        )["id"]
+        status = await self.platform.post(f"/platform/tenants/{self.tenant_id}/status", json={
+            "version": 1, "status": "active", "reason": "B3 测试启用",
+        })
+        self.assertEqual(status.status_code, 200, status.text)
+        _, token = issue_tenant_invitation(self.database, result["invitationId"], "测试交付")
+        self.tenant = await self.client()
+        activation = await self.tenant.post("/tenant/auth/invitations/activate", json={
+            "token": token, "password": self.password,
+        })
+        self.assertEqual(activation.status_code, 200, activation.text)
+        self.assertTrue(self.one(
+            "SELECT password_hash FROM tenant_members WHERE id = %s", (self.initial_member_id,),
+        )["password_hash"].startswith("$argon2id$"))
+
+    async def client(self) -> AsyncClient:
+        return await self.stack.enter_async_context(AsyncClient(
+            transport=ASGITransport(app=self.app), base_url="http://127.0.0.1:8000",
+            headers={"Origin": ORIGIN, "User-Agent": "B3 integration client"},
+        ))
+
+    def one(self, sql: str, parameters: tuple = ()) -> dict:
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, parameters)
+            return cursor.fetchone()
+
+    def all(self, sql: str, parameters: tuple = ()) -> list[dict]:
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(sql, parameters)
+            return list(cursor.fetchall())
+
+    def payload(self, label: str) -> dict:
+        suffix = f"{label}-{secrets.token_hex(5)}"
+        return {
+            "tenant": {
+                "code": f"ACCESS-{suffix}", "name": f"访问租户 {suffix}",
+                "legalName": f"访问主体 {suffix}", "subjectIdentifier": f"ACCESS-SUBJECT-{suffix}",
+                "contactName": "张三", "contactPhone": "13800000000",
+                "validFrom": "2026-01-01", "validUntil": "2030-12-31",
+            },
+            "organization": {"code": f"ORG-{suffix}", "name": "初始机构"},
+            "store": {
+                "code": f"STORE-{suffix}", "name": "初始门店", "address": "测试地址",
+                "confirmedBy": "李四",
+            },
+            "department": {"code": f"DEPT-{suffix}", "name": "初始部门", "scope": "store"},
+            "administrator": {
+                "username": f"admin-{suffix}", "displayName": "首位管理员", "contact": "13900000000",
+            },
+        }
+
+    async def create_tenant(self, label: str) -> tuple[dict, dict]:
+        payload = self.payload(label)
+        response = await self.platform.post(
+            "/platform/tenants", json=payload, headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json(), payload
+
+    async def activate_invitation(self, invitation_id: str, password: str | None = None) -> tuple[AsyncClient, str]:
+        _, token = issue_tenant_invitation(self.database, invitation_id, "测试交付")
+        client = await self.client()
+        response = await client.post("/tenant/auth/invitations/activate", json={
+            "token": token, "password": password or self.password,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return client, token
+
+    async def test_double_cookie_tenant_login_sessions_and_rate_limit(self) -> None:
+        combined = await self.client()
+        platform_login = await combined.post("/auth/platform/login", json={
+            "username": self.platform_username, "password": self.password,
+        })
+        tenant_login = await combined.post("/tenant/auth/login", json={
+            "tenantCode": self.tenant_code.lower(), "username": self.one(
+                "SELECT username FROM tenant_members WHERE id = %s", (self.initial_member_id,),
+            )["username"], "password": self.password,
+        })
+        self.assertEqual(platform_login.status_code, 200)
+        self.assertEqual(tenant_login.status_code, 200, tenant_login.text)
+        self.assertIn(PLATFORM_COOKIE, combined.cookies)
+        self.assertIn(TENANT_COOKIE, combined.cookies)
+        self.assertEqual((await combined.get("/auth/me")).status_code, 200)
+        me = await combined.get("/tenant/auth/me")
+        self.assertEqual(me.status_code, 200)
+        self.assertIn("permissions", me.json())
+        sessions = await combined.get("/tenant/auth/sessions")
+        self.assertEqual(sessions.status_code, 200)
+        self.assertTrue(any(item["current"] for item in sessions.json()["items"]))
+        replay = await self.client()
+        username = self.one("SELECT username FROM tenant_members WHERE id = %s", (self.initial_member_id,))["username"]
+        self.assertEqual((await replay.post("/tenant/auth/login", json={
+            "tenantCode": self.tenant_code, "username": username, "password": self.password,
+        })).status_code, 200)
+        replay_session = (await replay.get("/tenant/auth/sessions")).json()["items"][0]["id"]
+        revoked = await combined.post(
+            f"/tenant/auth/sessions/{replay_session}/revoke", json={"reason": "test revoke"},
+        )
+        self.assertEqual(revoked.status_code, 204)
+        self.assertEqual((await replay.get("/tenant/auth/me")).status_code, 401)
+        logout = await combined.post("/tenant/auth/logout", json={})
+        self.assertEqual(logout.status_code, 204)
+        self.assertEqual((await combined.get("/tenant/auth/me")).status_code, 401)
+        self.assertEqual((await combined.get("/auth/me")).status_code, 200)
+
+        attacker = await self.client()
+        username = self.one("SELECT username FROM tenant_members WHERE id = %s", (self.initial_member_id,))["username"]
+        attempts = [
+            await attacker.post("/tenant/auth/login", json={
+                "tenantCode": self.tenant_code, "username": username, "password": "wrong-password",
+            })
+            for _ in range(6)
+        ]
+        self.assertCountEqual([response.status_code for response in attempts[:5]], [401] * 5)
+        self.assertEqual((attempts[5].status_code, attempts[5].json()["code"]),
+                         (429, "TENANT_LOGIN_RATE_LIMITED"))
+
+    async def test_member_invitation_concurrent_replay_and_digest(self) -> None:
+        username = "member-" + secrets.token_hex(5)
+        member_payload = {
+            "username": username, "displayName": "并发成员", "contact": "13700000000",
+            "roleId": self.role_id, "organizationId": self.initial_org_id,
+        }
+        idempotency_key = str(uuid4())
+        response = await self.tenant.post(
+            "/tenant/members", json=member_payload,
+            headers={"Idempotency-Key": idempotency_key},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        body = response.json()
+        replay_member = await self.tenant.post(
+            "/tenant/members", json=member_payload,
+            headers={"Idempotency-Key": idempotency_key},
+        )
+        self.assertEqual(replay_member.status_code, 200, replay_member.text)
+        self.assertEqual(replay_member.json()["member"]["id"], body["member"]["id"])
+        conflict_member = await self.tenant.post(
+            "/tenant/members", json={**member_payload, "displayName": "不同请求"},
+            headers={"Idempotency-Key": idempotency_key},
+        )
+        self.assertEqual(
+            (conflict_member.status_code, conflict_member.json()["code"]),
+            (409, "IDEMPOTENCY_CONFLICT"),
+        )
+        invitation_id = body["invitation"]["id"]
+        delivery_file = self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json"
+        self.assertTrue(delivery_file.exists())
+        token = json.loads(delivery_file.read_text(encoding="utf-8"))["token"]
+        invitation = self.one(
+            "SELECT token_hash, status FROM tenant_invitations WHERE id = %s", (invitation_id,),
+        )
+        self.assertEqual(invitation["status"], "pending")
+        self.assertNotEqual(invitation["token_hash"], token.encode())
+        lifetime = self.one(
+            "SELECT TIMESTAMPDIFF(MINUTE, issued_at, expires_at) AS minutes "
+            "FROM tenant_invitations WHERE id = %s", (invitation_id,),
+        )["minutes"]
+        self.assertGreaterEqual(lifetime, 71 * 60)
+        self.assertLessEqual(lifetime, 73 * 60)
+        verify = await self.tenant.post("/tenant/auth/invitations/verify", json={"token": token})
+        self.assertEqual(verify.status_code, 200, verify.text)
+
+        first, second = await self.client(), await self.client()
+        responses = await asyncio.gather(
+            first.post("/tenant/auth/invitations/activate", json={"token": token, "password": self.password}),
+            second.post("/tenant/auth/invitations/activate", json={"token": token, "password": self.password}),
+        )
+        self.assertCountEqual([item.status_code for item in responses], [200, 409])
+        self.assertEqual(self.one(
+            "SELECT COUNT(*) AS total FROM tenant_sessions WHERE tenant_id = %s AND member_id = %s",
+            (self.tenant_id, body["member"]["id"]),
+        )["total"], 1)
+        used = await self.tenant.post("/tenant/auth/invitations/activate", json={
+            "token": token, "password": self.password,
+        })
+        self.assertEqual((used.status_code, used.json()["code"]), (409, "INVITATION_USED"))
+
+    async def test_organization_chain_scope_effective_status_and_version(self) -> None:
+        organizations = await self.tenant.get("/tenant/organizations")
+        self.assertEqual(organizations.status_code, 200)
+        self.assertEqual({item["id"] for item in organizations.json()["items"]}, {self.initial_org_id})
+        second_org = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/organizations",
+            json={"code": "SECOND-" + secrets.token_hex(3), "name": "第二机构"},
+        )
+        self.assertEqual(second_org.status_code, 201, second_org.text)
+        second_org_id = second_org.json()["id"]
+        tenant_list = await self.tenant.get("/tenant/organizations")
+        self.assertNotIn(second_org_id, {item["id"] for item in tenant_list.json()["items"]})
+        self.assertEqual((await self.tenant.get(f"/tenant/organizations/{second_org_id}")).status_code, 404)
+
+        store = await self.tenant.post("/tenant/stores", json={
+            "organizationId": self.initial_org_id, "code": "STORE-B3",
+            "name": "B3 门店", "address": "上海市测试路 2 号", "confirmedBy": "王五",
+        })
+        self.assertEqual(store.status_code, 201, store.text)
+        store_id = store.json()["id"]
+        department = await self.tenant.post("/tenant/departments", json={
+            "organizationId": self.initial_org_id, "storeId": store_id,
+            "code": "DEPT-B3", "name": "B3 部门", "scope": "store",
+        })
+        self.assertEqual(department.status_code, 201, department.text)
+        invalid_chain = await self.tenant.post("/tenant/departments", json={
+            "organizationId": self.initial_org_id, "storeId": str(uuid4()),
+            "code": "DEPT-BAD", "name": "错误部门", "scope": "store",
+        })
+        self.assertEqual(invalid_chain.status_code, 404)
+        stale = await self.tenant.patch(f"/tenant/stores/{store_id}", json={
+            "version": 99, "organizationId": self.initial_org_id, "code": store.json()["code"],
+            "name": "冲突门店", "address": "地址", "confirmedBy": "王五",
+        })
+        self.assertEqual((stale.status_code, stale.json()["code"]), (409, "VERSION_CONFLICT"))
+        org_version = organizations.json()["items"][0]["version"]
+        disabled = await self.tenant.post(f"/tenant/organizations/{self.initial_org_id}/status", json={
+            "version": org_version, "status": "disabled", "reason": "组织停用",
+        })
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        store_detail = await self.platform.get(
+            f"/platform/tenants/{self.tenant_id}/stores/{store_id}",
+        )
+        department_detail = await self.platform.get(
+            f"/platform/tenants/{self.tenant_id}/departments/{department.json()['id']}",
+        )
+        self.assertEqual(store_detail.status_code, 200, store_detail.text)
+        self.assertEqual(department_detail.status_code, 200, department_detail.text)
+        self.assertEqual(store_detail.json()["effectiveStatus"], "disabled")
+        self.assertEqual(department_detail.json()["effectiveStatus"], "disabled")
+        restored = await self.platform.post(
+            f"/platform/tenants/{self.tenant_id}/organizations/{self.initial_org_id}/status",
+            json={"version": disabled.json()["version"], "status": "active", "reason": "恢复组织"},
+        )
+        self.assertEqual(restored.status_code, 200)
+        audit = self.one(
+            "SELECT actor_type, actor_member_id, outcome FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'tenant.organization.manage' AND target_id = %s "
+            "AND reason = '组织停用' ORDER BY id DESC LIMIT 1",
+            (self.tenant_id, self.initial_org_id),
+        )
+        self.assertEqual((audit["actor_type"], audit["outcome"]), ("tenant", "success"))
+        self.assertIsNotNone(audit["actor_member_id"])
+
+    async def test_member_version_last_admin_and_scope_expansion(self) -> None:
+        members = await self.tenant.get("/tenant/members")
+        self.assertEqual(members.status_code, 200, members.text)
+        admin = next(item for item in members.json()["items"] if item["id"] == self.initial_member_id)
+        last_admin = await self.tenant.post(f"/tenant/members/{self.initial_member_id}/status", json={
+            "version": admin["version"], "status": "disabled", "reason": "停用唯一管理员",
+        })
+        self.assertEqual((last_admin.status_code, last_admin.json()["code"]), (409, "LAST_ADMIN_PROTECTED"))
+        stale = await self.tenant.patch(f"/tenant/members/{self.initial_member_id}", json={
+            "version": 99, "displayName": "冲突管理员", "contact": "13800000000",
+        })
+        self.assertEqual((stale.status_code, stale.json()["code"]), (409, "VERSION_CONFLICT"))
+
+        limited_role = "limited-" + secrets.token_hex(4)
+        role_id = str(uuid4())
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO tenant_roles (id, tenant_id, code, name, description, version, status, created_at) "
+                "VALUES (%s, %s, %s, '受限成员', '仅可创建成员', 1, 'active', UTC_TIMESTAMP(6))",
+                (role_id, self.tenant_id, limited_role),
+            )
+            cursor.execute(
+                "INSERT INTO tenant_role_actions (tenant_id, role_id, action_id) "
+                "SELECT %s, %s, permission.id FROM permission_actions AS permission "
+                "WHERE permission.code IN ('tenant.member.read', 'tenant.member.create')",
+                (self.tenant_id, role_id),
+            )
+        limited_username = "limited-" + secrets.token_hex(5)
+        created = await self.tenant.post("/tenant/members", json={
+            "username": limited_username, "displayName": "受限成员", "contact": "13600000000",
+            "roleId": role_id, "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(created.status_code, 201, created.text)
+        limited_file = self.delivery_dir / f"{self.tenant_id}--{created.json()['invitation']['id']}.json"
+        limited_token = json.loads(limited_file.read_text(encoding="utf-8"))["token"]
+        limited_client = await self.client()
+        activation = await limited_client.post("/tenant/auth/invitations/activate", json={
+            "token": limited_token, "password": self.password,
+        })
+        self.assertEqual(activation.status_code, 200, activation.text)
+        expansion = await limited_client.post("/tenant/members", json={
+            "username": "escalate-" + secrets.token_hex(4), "displayName": "越权", "contact": "13500000000",
+            "roleId": self.role_id, "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual((expansion.status_code, expansion.json()["code"]), (403, "SCOPE_EXPANSION_DENIED"))
+
+        limited_member_id = created.json()["member"]["id"]
+        limited_detail = await self.tenant.get(f"/tenant/members/{limited_member_id}")
+        scope_stale = await self.tenant.put(f"/tenant/members/{limited_member_id}/scope", json={
+            "version": 99, "roleId": role_id, "organizationId": self.initial_org_id,
+        })
+        self.assertEqual((scope_stale.status_code, scope_stale.json()["code"]), (409, "VERSION_CONFLICT"))
+        scope_replaced = await self.tenant.put(f"/tenant/members/{limited_member_id}/scope", json={
+            "version": limited_detail.json()["version"], "roleId": role_id,
+            "organizationId": self.initial_org_id,
+        })
+        self.assertEqual(scope_replaced.status_code, 200, scope_replaced.text)
+        second_admin = await self.tenant.post("/tenant/members", json={
+            "username": "admin2-" + secrets.token_hex(4), "displayName": "第二管理员",
+            "contact": "13400000000", "roleId": self.role_id, "organizationId": self.initial_org_id,
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(second_admin.status_code, 201, second_admin.text)
+        second_file = self.delivery_dir / f"{self.tenant_id}--{second_admin.json()['invitation']['id']}.json"
+        second_token = json.loads(second_file.read_text(encoding="utf-8"))["token"]
+        second_client = await self.client()
+        self.assertEqual((await second_client.post("/tenant/auth/invitations/activate", json={
+            "token": second_token, "password": self.password,
+        })).status_code, 200)
+        current = await self.tenant.get(f"/tenant/members/{self.initial_member_id}")
+        disabled = await self.tenant.post(f"/tenant/members/{self.initial_member_id}/status", json={
+            "version": current.json()["version"], "status": "disabled", "reason": "管理员交接",
+        })
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertEqual((await self.tenant.get("/tenant/auth/me")).status_code, 401)
+        failure_audit = self.one(
+            "SELECT actor_member_id, outcome, reason, request_id FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'tenant.member.status' AND outcome = 'rejected' "
+            "ORDER BY id DESC LIMIT 1",
+            (self.tenant_id,),
+        )
+        self.assertIsNotNone(failure_audit["actor_member_id"])
+        self.assertEqual(failure_audit["reason"], "LAST_ADMIN_PROTECTED")
+        self.assertIsNotNone(failure_audit["request_id"])
+
+    async def test_workspace_and_overview_scope(self) -> None:
+        workspace = await self.tenant.get("/tenant/workspace")
+        self.assertEqual(workspace.status_code, 200, workspace.text)
+        self.assertTrue(workspace.json()["permissions"]["canManageOrganizations"])
+        self.assertTrue(workspace.json()["visibleScopes"])
+        overview = await self.tenant.get("/tenant/overview")
+        self.assertEqual(overview.status_code, 200, overview.text)
+        self.assertGreaterEqual(overview.json()["organizations"], 1)
+        platform_overview = await self.platform.get("/platform/overview")
+        self.assertEqual(platform_overview.status_code, 200, platform_overview.text)
+        self.assertGreaterEqual(platform_overview.json()["tenants"], 1)
+        platform_workspace = await self.platform.get(f"/platform/tenants/{self.tenant_id}/workspace")
+        self.assertEqual(platform_workspace.status_code, 200, platform_workspace.text)
+        self.assertEqual(platform_workspace.json()["tenant"]["id"], self.tenant_id)
+
+    async def test_invitation_expired_and_revoked(self) -> None:
+        async def create_invited(label: str) -> tuple[str, str]:
+            username = label + "-" + secrets.token_hex(4)
+            response = await self.tenant.post("/tenant/members", json={
+                "username": username, "displayName": label, "contact": "13300000000",
+                "roleId": self.role_id, "organizationId": self.initial_org_id,
+            }, headers={"Idempotency-Key": str(uuid4())})
+            self.assertEqual(response.status_code, 201, response.text)
+            invitation_id = response.json()["invitation"]["id"]
+            delivery_file = self.delivery_dir / f"{self.tenant_id}--{invitation_id}.json"
+            return invitation_id, json.loads(delivery_file.read_text(encoding="utf-8"))["token"]
+
+        expired_id, expired_token = await create_invited("expired")
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_invitations SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND "
+                "WHERE id = %s", (expired_id,),
+            )
+        expired = await self.tenant.post(
+            "/tenant/auth/invitations/verify", json={"token": expired_token},
+        )
+        self.assertEqual((expired.status_code, expired.json()["code"]), (410, "INVITATION_EXPIRED"))
+
+        revoked_id, revoked_token = await create_invited("revoked")
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_invitations SET status = 'revoked', revoked_at = UTC_TIMESTAMP(6) "
+                "WHERE id = %s", (revoked_id,),
+            )
+        revoked = await self.tenant.post(
+            "/tenant/auth/invitations/verify", json={"token": revoked_token},
+        )
+        self.assertEqual((revoked.status_code, revoked.json()["code"]), (410, "INVITATION_REVOKED"))
+    async def test_two_tenant_isolation(self) -> None:
+        second_result, _ = await self.create_tenant("second")
+        second_org = self.one(
+            "SELECT id FROM tenant_organizations WHERE tenant_id = %s ORDER BY created_at LIMIT 1",
+            (second_result["tenantId"],),
+        )["id"]
+        self.assertEqual((await self.tenant.get(f"/tenant/organizations/{second_org}")).status_code, 404)
+        self.assertEqual((await self.tenant.get(
+            f"/platform/tenants/{second_result['tenantId']}/workspace",
+        )).status_code, 401)
+
+    def test_migration_added_b3_schema(self) -> None:
+        columns = {row["COLUMN_NAME"] for row in self.all(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_members'",
+        )}
+        self.assertIn("password_hash", columns)
+        self.assertIn("version", columns)
+        invitation_columns = {row["COLUMN_NAME"] for row in self.all(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_invitations'",
+        )}
+        self.assertTrue({"used_at", "revoked_at", "delivered_at", "delivery_provider"} <= invitation_columns)
+        self.assertIsNotNone(self.one(
+            "SELECT id FROM permission_actions WHERE code = 'tenant.organization.manage'",
+        ))
