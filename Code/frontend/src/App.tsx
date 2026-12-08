@@ -4,6 +4,7 @@ import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
 import { EffectivePermissionsPage } from './EffectivePermissionsPage'
+import { roleApi } from './governance'
 import { MemberManagement } from './MemberManagement'
 import { OrganizationMaintenance } from './OrganizationMaintenance'
 import { OverviewPage } from './OverviewPage'
@@ -180,6 +181,14 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
   onLoggedOut: () => void
 }) {
   const { pathname } = useLocation()
+  const [platformActions, setPlatformActions] = useState<string[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    roleApi.actions('platform', controller.signal).then((data) => {
+      setPlatformActions(data.items.map((action) => action.code))
+    }).catch(() => setPlatformActions([]))
+    return () => controller.abort()
+  }, [])
   const current = platformPages.find((page) => page.path === pathname)
   if (!current) return <Navigate to={platformHome.path} replace />
 
@@ -188,8 +197,13 @@ function PlatformWorkspace({ account, onExpired, onLoggedOut }: {
     onLoggedOut()
   }
 
+  const visibleGroups = platformGroups.map((group) => ({
+    ...group,
+    pages: group.pages.filter((page) => platformPageAllowed(page.name, platformActions)),
+  })).filter((group) => group.pages.length > 0)
+
   return (
-    <WorkspaceShell account={account} groups={platformGroups} current={current} storageKey="huamei.platform.tabs"
+    <WorkspaceShell account={account} groups={visibleGroups} current={current} storageKey="huamei.platform.tabs"
       brand="华美 SaaS 平台" onExpired={onExpired} onLogout={logout}>
       {current.name === 'health' && <HealthPanel />}
       {current.name === 'sessions' && <SessionsPage onExpired={onExpired} />}
@@ -264,7 +278,7 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
 
   const groups = tenantGroups(workspace)
   const current = groups.flatMap((group) => group.pages).find((page) => page.path === pathname)
-  if (!current && ['/tenant/organizations', '/tenant/stores', '/tenant/departments', '/tenant/members', '/tenant/effective-permissions'].includes(pathname)) {
+  if (!current && ['/tenant/organizations', '/tenant/stores', '/tenant/departments', '/tenant/members', '/tenant/roles', '/tenant/effective-permissions'].includes(pathname)) {
     return <main className="content permission-screen"><section className="panel" role="alert">
       <h1>无权限访问</h1><p>当前账号没有该页面所需的服务端读取权限。</p>
       <button className="quiet-button" onClick={() => navigate(tenantHomePage.path)}>返回租户总览</button>
@@ -298,6 +312,9 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
           permissions={{ canRead: workspace.permissions.canReadDepartments, canManage: workspace.permissions.canManageDepartments }}
           visibleScopes={workspace.scopeOptions} onExpired={onExpired} />
       )}
+      {current.name === 'tenant-roles' && (
+        <RolesPage context="tenant" tenantId={workspace.tenant.id} onExpired={onExpired} />
+      )}
       {current.name === 'tenant-effective-permissions' && (
         <EffectivePermissionsPage scope={{ kind: 'tenant' }} scopeOptions={workspace.scopeOptions} onExpired={onExpired} />
       )}
@@ -315,4 +332,17 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
       )}
     </WorkspaceShell>
   )
+}
+function platformPageAllowed(name: string, actions: string[]): boolean {
+  if (name === 'health' || name === 'sessions') return true
+  if (name === 'platform-overview') return actions.includes('platform.overview.read')
+  if (name === 'platform-accounts') return actions.includes('platform.account.read')
+  if (name === 'platform-roles') return actions.includes('access.role.read')
+  if (name === 'platform-effective-permissions') return actions.includes('access.effective.check')
+  if (name === 'tenants') {
+    return actions.includes('platform.tenant.read')
+      || actions.includes('platform.tenant.read_all')
+      || actions.includes('platform.tenant.onboard')
+  }
+  return false
 }
