@@ -178,6 +178,7 @@ class RoleWriteInput(RequestModel):
 
 
 class RolePreviewRequest(RequestModel):
+    role_id: UuidValue | None = None
     code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     name: DisplayName
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
