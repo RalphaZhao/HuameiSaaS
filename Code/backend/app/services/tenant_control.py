@@ -6,6 +6,7 @@ from uuid import uuid4
 from app.database import Database
 from app.database.permissions import PermissionRepository
 from app.database.tenants import TenantRepository
+from app.services.access import INVITATION_LIFETIME
 from app.services.tenancy_rules import normalize_code, normalize_username
 
 
@@ -51,7 +52,7 @@ class TenantControlService:
         now = datetime.now(UTC).replace(tzinfo=None)
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).digest()
-        expires_at = now + timedelta(hours=24)
+        expires_at = now + INVITATION_LIFETIME
         with self._database.transaction() as connection:
             repository = TenantRepository(connection)
             invitation = repository.lock_invitation(invitation_id)

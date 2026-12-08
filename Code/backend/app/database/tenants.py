@@ -301,8 +301,9 @@ class TenantRepository:
     ) -> None:
         self._write(
             "UPDATE tenant_invitations SET token_hash = %s, status = 'pending', issued_at = %s, "
-            "expires_at = %s, delivery_note = %s WHERE id = %s",
-            (token_hash, now, expires_at, delivery_note, invitation_id),
+            "expires_at = %s, delivered_at = %s, delivery_provider = 'controlled-cli', "
+            "delivery_note = %s WHERE id = %s",
+            (token_hash, now, expires_at, now, delivery_note, invitation_id),
         )
 
     def _one(self, sql: str, parameters: dict | tuple) -> dict | None:

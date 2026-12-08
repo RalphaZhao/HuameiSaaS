@@ -40,10 +40,21 @@ CREATE TABLE IF NOT EXISTS tenant_login_limits (
     failure_count SMALLINT UNSIGNED NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+ALTER TABLE audit_events
+    ADD COLUMN actor_type ENUM('platform', 'tenant', 'system') CHARACTER SET ascii NOT NULL DEFAULT 'platform',
+    ADD COLUMN actor_member_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    ADD INDEX ix_audit_events_member_time (tenant_id, actor_member_id, happened_at, id),
+    ADD CONSTRAINT fk_audit_events_member FOREIGN KEY (tenant_id, actor_member_id)
+        REFERENCES tenant_members(tenant_id, id);
+
 CREATE TABLE IF NOT EXISTS tenant_idempotency_keys (
     id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
     tenant_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    actor_member_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor_type ENUM('tenant', 'platform') CHARACTER SET ascii NOT NULL,
+    actor_member_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    actor_account_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    actor_key CHAR(36) CHARACTER SET ascii COLLATE ascii_bin
+        GENERATED ALWAYS AS (IFNULL(actor_member_id, actor_account_id)) STORED,
     idempotency_key CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     operation VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     request_digest BINARY(32) NOT NULL,
@@ -52,9 +63,12 @@ CREATE TABLE IF NOT EXISTS tenant_idempotency_keys (
     response_body JSON,
     created_at DATETIME(6) NOT NULL,
     completed_at DATETIME(6),
-    UNIQUE KEY uq_tenant_idempotency_owner (tenant_id, actor_member_id, idempotency_key),
+    UNIQUE KEY uq_tenant_idempotency_owner
+        (tenant_id, actor_type, actor_key, idempotency_key),
     CONSTRAINT fk_tenant_idempotency_member FOREIGN KEY (tenant_id, actor_member_id)
-        REFERENCES tenant_members(tenant_id, id)
+        REFERENCES tenant_members(tenant_id, id),
+    CONSTRAINT fk_tenant_idempotency_account FOREIGN KEY (actor_account_id)
+        REFERENCES platform_accounts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT INTO permission_actions
