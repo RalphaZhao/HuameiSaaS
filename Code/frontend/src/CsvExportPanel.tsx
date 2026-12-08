@@ -101,7 +101,7 @@ export function CsvExportPanel({ context, canGenerate = false, onExpired }: {
     }
   }
 
-  const generateAllowed = canGenerate || tasks.permissions.canGenerate
+  const generateAllowed = canGenerate && tasks.permissions.canGenerate
   return <section className="detail-section csv-export-panel" aria-labelledby="csv-export-heading">
     <div className="section-heading"><div><h3 id="csv-export-heading">CSV 导出</h3><p>生成和下载均重新校验权限，敏感路径不会展示。</p></div>
       {generateAllowed && <button className="primary-button" disabled={busy} onClick={generate}>{busy ? '正在提交' : '生成 CSV'}</button>}</div>

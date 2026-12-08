@@ -36,7 +36,7 @@ export function subscribeAuthEpochStale(listener: AuthEpochStaleListener): () =>
 }
 
 export async function requestReauthProof(prompt: ReauthPrompt): Promise<string> {
-  if (!reauthHandler) throw new Error('身份复核流程不可用。')
+  if (!reauthHandler) throw new ApiError(428, 'REAUTH_REQUIRED', '身份复核流程不可用，请重新加载页面后重试。')
   return reauthHandler(prompt)
 }
 export interface Account {
