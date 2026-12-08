@@ -1,0 +1,262 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { ApiError } from './auth'
+import {
+  grantApi,
+  type GrantBundle,
+  type GrantDraft,
+  type GovernanceScope,
+  type GrantStatus,
+  type MemberGrant,
+  type Role,
+} from './governance'
+import { handleTenantError, tenantError } from './tenants'
+import type { VisibleScope } from './workspace'
+
+const statusLabels: Record<GrantStatus, string> = {
+  pending: '待生效', effective: '有效', expired: '已过期', revoked: '已撤销',
+}
+
+interface GrantForm {
+  roleId: string
+  scopeId: string
+  startsAt: string
+  endsAt: string
+  basis: string
+}
+
+function newGrantForm(roles: Role[], scopes: VisibleScope[]): GrantForm {
+  return { roleId: roles[0]?.id ?? '', scopeId: scopes[0]?.id ?? '', startsAt: today(), endsAt: oneMonthLater(), basis: '' }
+}
+
+export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpired }: {
+  scope: GovernanceScope
+  memberId: string
+  roles: Role[]
+  scopeOptions: VisibleScope[]
+  onExpired: () => void
+}) {
+  const [bundle, setBundle] = useState<GrantBundle>()
+  const [pending, setPending] = useState(true)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [form, setForm] = useState<GrantForm>(() => newGrantForm(roles, scopeOptions))
+  const [appendBasis, setAppendBasis] = useState('')
+  const [revokeTarget, setRevokeTarget] = useState<MemberGrant>()
+  const [revokeReason, setRevokeReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [conflict, setConflict] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setPending(true)
+    setError('')
+    grantApi.list(scope, memberId, controller.signal).then((data) => {
+      setBundle(data)
+      if (!form.roleId && data.grants.length > 0) {
+        setForm(newGrantForm(roles, scopeOptions))
+      }
+    }).catch((failure: unknown) => {
+      if (controller.signal.aborted) return
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
+        setBundle(undefined)
+        setError(tenantError(failure))
+      } else handleTenantError(failure, onExpired, setError)
+    }).finally(() => {
+      if (!controller.signal.aborted) setPending(false)
+    })
+    return () => controller.abort()
+  }, [memberId, onExpired, revision, roles, scope, scopeOptions])
+
+  if (pending && !bundle) return <section className="detail-section"><p role="status">正在加载成员授权</p></section>
+  if (error || !bundle) return <section className="detail-section"><p className="auth-error" role="alert">{error || '成员授权不可用。'}</p>
+    <button className="quiet-button" onClick={() => setRevision((value) => value + 1)}>重试加载</button></section>
+
+  function selectedScope(): Omit<GrantDraft, 'roleId' | 'startsAt' | 'endsAt' | 'basis'> | undefined {
+    const item = scopeOptions.find((option) => option.id === form.scopeId)
+    if (!item) return undefined
+    if (item.scopeType === 'tenant') {
+      return { scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }
+    }
+    if (!item.organizationId) return undefined
+    return { scopeType: item.scopeType, organizationId: item.organizationId, storeId: item.storeId, departmentId: item.departmentId }
+  }
+
+  function draft(): GrantDraft | undefined {
+    const selected = selectedScope()
+    if (!selected || !form.roleId || !form.startsAt || !form.endsAt || !appendBasis.trim()) return undefined
+    return { ...selected, roleId: form.roleId, startsAt: form.startsAt, endsAt: form.endsAt, basis: appendBasis.trim() }
+  }
+
+  function applyBundle(data: GrantBundle, message: string) {
+    setBundle(data)
+    setActionError('')
+    setConflict(false)
+    setNotice(message)
+    setAppendBasis('')
+    setRevokeTarget(undefined)
+    setRevokeReason('')
+    setRevision((value) => value + 1)
+  }
+
+  async function submitGrant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null
+    const mode = submitter instanceof HTMLButtonElement ? submitter.value : 'append'
+    const value = draft()
+    if (!value) {
+      setActionError('请选择角色、范围、起止时间并填写依据。')
+      return
+    }
+    setBusy(true)
+    setActionError('')
+    setConflict(false)
+    try {
+      const data = mode === 'replace'
+        ? await grantApi.replace(scope, memberId, bundle!.grantRevision, value.basis, [value])
+        : await grantApi.append(scope, memberId, bundle!.grantRevision, value)
+      applyBundle(data, mode === 'replace' ? '现有授权已整体替换。' : '已追加一份定时授权。')
+    } catch (failure) {
+      setConflict(isGrantConflict(failure))
+      handleTenantError(failure, onExpired, setActionError)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function revokeOne(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!revokeTarget) return
+    const submittedReason = revokeReason.trim()
+    if (!submittedReason) {
+      setActionError('请输入撤销原因。')
+      return
+    }
+    setBusy(true)
+    setActionError('')
+    setConflict(false)
+    try {
+      applyBundle(await grantApi.revokeOne(scope, memberId, revokeTarget.id, bundle!.grantRevision, submittedReason), '该份授权已撤销。')
+    } catch (failure) {
+      setConflict(isGrantConflict(failure))
+      handleTenantError(failure, onExpired, setActionError)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function revokeAll(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const submittedReason = revokeReason.trim()
+    if (!submittedReason) {
+      setActionError('请输入全部撤销原因。')
+      return
+    }
+    setBusy(true)
+    setActionError('')
+    setConflict(false)
+    try {
+      applyBundle(await grantApi.revokeAll(scope, memberId, bundle!.grantRevision, submittedReason), '全部授权已撤销。')
+    } catch (failure) {
+      setConflict(isGrantConflict(failure))
+      handleTenantError(failure, onExpired, setActionError)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const canWrite = bundle.permissions.canAppend || bundle.permissions.canReplace || bundle.permissions.canRevoke
+  return <section className="detail-section member-grants" aria-labelledby="member-grants-heading">
+    <div className="section-heading"><div><h3 id="member-grants-heading">成员授权</h3><p>grantRevision {bundle.grantRevision} · {bundle.grants.length} 份独立授权</p></div>
+      <button className="quiet-button" disabled={pending} onClick={() => setRevision((value) => value + 1)}>刷新授权</button></div>
+    {bundle.grants.length === 0 ? <p className="empty-inline">暂无授权记录。</p> : <div className="tenant-table-wrap"><table className="tenant-table">
+      <thead><tr><th>角色</th><th>范围</th><th>时间</th><th>状态</th><th>依据</th>{canWrite && <th>操作</th>}</tr></thead>
+      <tbody>{bundle.grants.map((grant) => <tr key={grant.id}>
+        <td>{grant.role.name}<div className="cell-subtitle">{grant.role.code} · v{grant.role.version}</div></td>
+        <td>{grantScopeText(grant, scopeOptions)}</td><td>{formatDate(grant.startsAt)}<br />至 {formatDate(grant.endsAt)}</td>
+        <td>{statusLabels[grant.status]}</td><td>{grant.basis || '—'}</td>
+        {canWrite && <td>{grant.status !== 'revoked' && bundle.permissions.canRevoke && <button className="quiet-button" onClick={() => {
+          setRevokeTarget(grant); setRevokeReason(''); setActionError('')
+        }}>按份撤销</button>}</td>}
+      </tr>)}</tbody>
+    </table></div>}
+    {!canWrite && <p className="permission-note">当前账号无成员授权写入权限。</p>}
+    {canWrite && roles.length > 0 && scopeOptions.length > 0 && <form className="auth-form member-action" onSubmit={submitGrant}>
+      <h4>新增或替换定时授权</h4><GrantFields form={form} setForm={setForm} roles={roles} scopeOptions={scopeOptions} busy={busy} />
+      <label>授权依据<input required value={appendBasis} disabled={busy} onChange={(event) => setAppendBasis(event.target.value)} /></label>
+      <div className="form-actions">{bundle.permissions.canAppend && <button name="grant-write-mode" value="append" className="primary-button" disabled={busy}>追加一份</button>}
+        {bundle.permissions.canReplace && <button name="grant-write-mode" value="replace" className="quiet-button" disabled={busy}>替换全部</button>}</div>
+    </form>}
+    {bundle.permissions.canRevoke && !revokeTarget && <form className="auth-form member-action" onSubmit={revokeAll}>
+      <h4>全部撤销</h4><label>撤销原因<input required value={revokeReason} disabled={busy} onChange={(event) => setRevokeReason(event.target.value)} /></label>
+      <button className="primary-button" disabled={busy}>撤销全部授权</button>
+    </form>}
+    {revokeTarget && <form className="auth-form member-action" onSubmit={revokeOne}>
+      <h4>撤销单份授权 · {revokeTarget.role.name}</h4>
+      <label>撤销原因<input required value={revokeReason} disabled={busy} onChange={(event) => setRevokeReason(event.target.value)} /></label>
+      <div className="form-actions"><button className="primary-button" disabled={busy}>确认撤销</button>
+        <button type="button" className="quiet-button" onClick={() => setRevokeTarget(undefined)}>取消</button></div>
+    </form>}
+    {conflict && <button className="quiet-button" onClick={() => { setConflict(false); setRevision((value) => value + 1) }}>授权版本已变化，刷新后重试</button>}
+    {actionError && <p className="auth-error" role="alert">{actionError}</p>}
+    {notice && <p className="success-message" role="status">{notice}</p>}
+  </section>
+}
+
+function GrantFields({ form, setForm, roles, scopeOptions, busy }: {
+  form: GrantForm
+  setForm: (value: GrantForm) => void
+  roles: Role[]
+  scopeOptions: VisibleScope[]
+  busy: boolean
+}) {
+  return <div className="tenant-fields"><label>角色<select required value={form.roleId} disabled={busy}
+    onChange={(event) => setForm({ ...form, roleId: event.target.value })}><option value="">请选择角色</option>
+    {roles.map((role) => <option key={role.id} value={role.id}>{role.name}（v{role.version}）</option>)}</select></label>
+    <label>授权范围<select required value={form.scopeId} disabled={busy}
+      onChange={(event) => setForm({ ...form, scopeId: event.target.value })}><option value="">请选择范围</option>
+      {scopeOptions.map((scope) => <option key={scope.id} value={scope.id}>{scopeText(scope)}</option>)}</select></label>
+    <label>开始时间<input required type="datetime-local" value={form.startsAt} disabled={busy}
+      onChange={(event) => setForm({ ...form, startsAt: event.target.value })} /></label>
+    <label>结束时间<input required type="datetime-local" value={form.endsAt} disabled={busy}
+      onChange={(event) => setForm({ ...form, endsAt: event.target.value })} /></label></div>
+}
+
+function isGrantConflict(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === 'GRANT_REVISION_CONFLICT'
+    || error.code === 'VERSION_CONFLICT' || error.status === 409)
+}
+
+function grantScopeText(grant: MemberGrant, scopes: VisibleScope[]): string {
+  if (grant.scopeType === 'tenant') return '全租户范围'
+  const match = scopes.find((scope) => scope.scopeType === grant.scopeType
+    && scope.organizationId === grant.organizationId && scope.storeId === grant.storeId
+    && scope.departmentId === grant.departmentId)
+  return match ? scopeText(match) : scopeFallback(grant.scopeType)
+}
+
+function scopeText(scope: VisibleScope): string {
+  return [scope.organizationName, scope.storeName, scope.departmentName].filter(Boolean).join(' / ')
+}
+
+function scopeFallback(scopeType: string): string {
+  if (scopeType === 'store') return '门店授权范围（名称不可用）'
+  if (scopeType === 'department') return '部门授权范围（名称不可用）'
+  return '机构授权范围（名称不可用）'
+}
+
+const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+function formatDate(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : formatter.format(date)
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 16)
+}
+
+function oneMonthLater(): string {
+  const date = new Date()
+  date.setMonth(date.getMonth() + 1)
+  return date.toISOString().slice(0, 16)
+}

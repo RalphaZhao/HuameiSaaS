@@ -19,6 +19,8 @@ import {
   type MemberFormState,
 } from './MemberActions'
 import { ApiError } from './auth'
+import { roleApi, type Role } from './governance'
+import { MemberGrantsPanel } from './MemberGrantsPanel'
 import { handleTenantError, isVersionConflict, tenantError } from './tenants'
 import type { VisibleScope } from './workspace'
 
@@ -35,6 +37,8 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
   const [status, setStatus] = useState<MemberStatus | ''>('')
   const [filters, setFilters] = useState<MemberFilters>({ q: '', status: '', page: 1, pageSize })
   const [items, setItems] = useState<TeamMember[]>([])
+  const [roles, setRoles] = useState<Role[]>([])
+  const [rolesPending, setRolesPending] = useState(true)
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [pending, setPending] = useState(permissions.canRead)
@@ -82,6 +86,18 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     return () => controller.abort()
   }, [filters, onExpired, permissions.canRead, revision, scope])
 
+  useEffect(() => {
+    if (!permissions.canRead) {
+      setRolesPending(false)
+      return
+    }
+    const controller = new AbortController()
+    setRolesPending(true)
+    roleApi.options(scope, controller.signal).then((data) => setRoles(data.items)).catch(() => setRoles([])).finally(() => {
+      if (!controller.signal.aborted) setRolesPending(false)
+    })
+    return () => controller.abort()
+  }, [scope])
   useEffect(() => {
     if (!selected) return
     const controller = new AbortController()
@@ -260,8 +276,8 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     <section className={`${embedded ? 'detail-section' : 'panel members-page'}`} aria-labelledby="members-heading">
       <div className="panel-heading">
         <div><p className="eyebrow">租户成员目录</p><h3 id="members-heading">成员与账号</h3></div>
-        {canCreate && <button type="button" className="primary-button" disabled={visibleScopes.length === 0}
-          onClick={openCreate}>创建并邀请成员</button>}
+        {canCreate && <button type="button" className="primary-button" disabled={rolesPending || roles.length === 0 || visibleScopes.length === 0}
+          onClick={openCreate}>{rolesPending ? '正在加载角色' : '创建并邀请成员'}</button>}
       </div>
       <form className="tenant-filters member-filters" onSubmit={(event) => {
         event.preventDefault()
@@ -306,16 +322,18 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
       </div></div>}
 
       {selected && <MemberDetailPanel selected={selected} detailPending={detailPending} detailError={detailError}
-        permissions={permissions} visibleScopes={visibleScopes} profile={profile} setProfile={setProfile}
+        permissions={permissions} visibleScopes={visibleScopes} roles={roles} profile={profile} setProfile={setProfile}
         profileBusy={profileBusy} actionError={actionError} actionNotice={actionNotice} conflict={conflict}
         statusReason={statusReason} setStatusReason={setStatusReason} form={form} setForm={setForm}
         onRefresh={refreshList} onClose={() => setSelected(undefined)} onProfile={saveProfile}
         onRenew={renewInvitation} onChangeStatus={changeStatus} onReplaceScope={replaceScope} />}
 
+      {selected && <MemberGrantsPanel scope={scope} memberId={selected.id} roles={roles} scopeOptions={visibleScopes} onExpired={onExpired} />}
+
       {creating && <section className="detail-section entity-editor" aria-labelledby="create-member-heading">
         <h3 id="create-member-heading">创建并邀请成员</h3>
         <form className="auth-form" onSubmit={createMember}>
-          <MemberFormFields form={form} setForm={setForm} visibleScopes={visibleScopes} busy={formBusy} />
+          <MemberFormFields form={form} setForm={setForm} visibleScopes={visibleScopes} roles={roles} busy={formBusy} />
           {formError && <p className="auth-error" role="alert">{formError}</p>}
           <div className="form-actions"><button className="primary-button" disabled={formBusy}>{formBusy ? '正在创建' : '保存并生成邀请'}</button>
             <button type="button" className="quiet-button" disabled={formBusy} onClick={() => setCreating(false)}>取消</button></div>

@@ -54,6 +54,15 @@ function scopeFetchMock() {
       const url = String(input)
       const method = init?.method ?? 'GET'
       if (url === '/api/tenant/workspace') return response(200, tenantScopePayload)
+      if (url.startsWith('/api/tenant/roles?')) return response(200, {
+        items: [{
+          id: 'role-1', code: 'tenant_admin', name: '租户管理员', description: '租户管理', surface: 'tenant_custom',
+          tenantId: 'tenant-1', tenantName: '测试租户', status: 'active', version: 1,
+          actionCodes: ['tenant.member.read'], affectedMemberCount: 1, builtIn: false,
+        }],
+        total: 1, page: 1, pageSize: 100,
+        permissions: { canCreate: false, canEdit: false, canDisable: false, canPreview: false },
+      })
       if (url.startsWith('/api/tenant/organizations?')) return response(200, {
         items: [{ id: organizationId, tenantId: 'tenant-1', code: 'ORG-001', name: '华东机构', status: 'active', effectiveStatus: 'active', version: 1 }],
         total: 1, page: 1, pageSize: 100,
@@ -108,11 +117,13 @@ describe('tenant scope selectable forms', () => {
     render(<MemberManagement scope={{ kind: 'tenant' }} visibleScopes={workspace.scopeOptions} onExpired={vi.fn()}
       permissions={{ canRead: true, canManage: true, canUpdate: true, canInvite: true, canRenew: true, canChangeStatus: true, canReplaceGrants: true }} />)
 
-    await user.click(screen.getByRole('button', { name: '创建并邀请成员' }))
+    const createButton = await screen.findByRole('button', { name: /创建并邀请成员|正在加载角色/ })
+    await waitFor(() => expect(createButton).toBeEnabled())
+    await user.click(createButton)
     await user.type(screen.getByLabelText('账号'), 'new.member')
     await user.type(screen.getByLabelText('显示名称'), '新成员')
     await user.type(screen.getByLabelText('联系方式'), '13900000000')
-    await user.type(screen.getByLabelText('角色 ID'), 'role-1')
+    await user.selectOptions(screen.getByLabelText('角色'), 'role-1')
     await user.selectOptions(screen.getByLabelText('授权范围'), `department:${organizationId}:${storeId}:${departmentId}`)
     fireEvent.change(screen.getByLabelText('有效期至'), { target: { value: '2027-12-31' } })
     await user.click(screen.getByRole('button', { name: '保存并生成邀请' }))
