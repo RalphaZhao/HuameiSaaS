@@ -25,11 +25,11 @@ describe('EffectivePermissionsPage', () => {
             status: 'active', version: 1, invitation: null, scopes: [],
           }], total: 1, page: 1, pageSize: 100,
         })
-        if (url === '/api/tenant/actions') return response(200, {
+        if (url === '/api/access/actions?surface=tenant') return response(200, {
           items: [{ code: 'tenant.member.read', name: '查看成员', description: '读取成员', risk: 'low', surface: 'tenant_custom', highRisk: false }],
         })
         if (url === '/api/tenant/effective-permissions/check' && init?.method === 'POST') return response(200, {
-          allowed: true, reasons: ['角色授权有效', '范围链匹配'], authEpoch: 9,
+          allowed: true, reasons: ['角色授权有效', '范围链匹配'], deniedReasons: [], authEpoch: 9,
           roleVersions: [{ roleId: 'role-1', roleName: '租户管理员', version: 3 }],
           scopeChain: { valid: true, message: '机构、门店、部门归属一致' },
         })
@@ -46,6 +46,7 @@ describe('EffectivePermissionsPage', () => {
     expect(screen.getByText('租户管理员 · v3')).toBeInTheDocument()
     expect(screen.getByText('认证纪元 authEpoch：9')).toBeInTheDocument()
     expect(screen.getByText(/机构、门店、部门归属一致/)).toBeInTheDocument()
+    expect(screen.getByText('无拒绝原因。')).toBeInTheDocument()
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/effective-permissions/check')).toBe(true))
   })
 })

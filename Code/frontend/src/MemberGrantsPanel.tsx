@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from './auth'
 import {
   grantApi,
@@ -9,6 +9,7 @@ import {
   type MemberGrant,
   type Role,
 } from './governance'
+import { IdempotencyKeys } from './idempotency'
 import { handleTenantError, tenantError } from './tenants'
 import type { VisibleScope } from './workspace'
 
@@ -41,6 +42,9 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
   const [revision, setRevision] = useState(0)
   const [form, setForm] = useState<GrantForm>(() => newGrantForm(roles, scopeOptions))
   const [appendBasis, setAppendBasis] = useState('')
+  const [replaceBasis, setReplaceBasis] = useState('')
+  const [replaceDrafts, setReplaceDrafts] = useState<GrantForm[]>(() => [newGrantForm(roles, scopeOptions)])
+  const idempotency = useRef(new IdempotencyKeys())
   const [revokeTarget, setRevokeTarget] = useState<MemberGrant>()
   const [revokeReason, setRevokeReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -73,8 +77,8 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
   if (error || !bundle) return <section className="detail-section"><p className="auth-error" role="alert">{error || '成员授权不可用。'}</p>
     <button className="quiet-button" onClick={() => setRevision((value) => value + 1)}>重试加载</button></section>
 
-  function selectedScope(): Omit<GrantDraft, 'roleId' | 'startsAt' | 'endsAt' | 'basis'> | undefined {
-    const item = scopeOptions.find((option) => option.id === form.scopeId)
+  function selectedScope(source: GrantForm): Omit<GrantDraft, 'roleId' | 'startsAt' | 'endsAt' | 'basis'> | undefined {
+    const item = scopeOptions.find((option) => option.id === source.scopeId)
     if (!item) return undefined
     if (item.scopeType === 'tenant') {
       return { scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }
@@ -83,18 +87,24 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
     return { scopeType: item.scopeType, organizationId: item.organizationId, storeId: item.storeId, departmentId: item.departmentId }
   }
 
-  function draft(): GrantDraft | undefined {
-    const selected = selectedScope()
-    if (!selected || !form.roleId || !form.startsAt || !form.endsAt || !appendBasis.trim()) return undefined
-    return { ...selected, roleId: form.roleId, startsAt: form.startsAt, endsAt: form.endsAt, basis: appendBasis.trim() }
+  function draft(source: GrantForm, basis: string): GrantDraft | undefined {
+    const selected = selectedScope(source)
+    if (!selected || !source.roleId || !source.startsAt || !source.endsAt || !basis.trim()) return undefined
+    return {
+      ...selected, roleId: source.roleId,
+      startsAt: new Date(source.startsAt).toISOString(), endsAt: new Date(source.endsAt).toISOString(), basis: basis.trim(),
+    }
   }
 
   function applyBundle(data: GrantBundle, message: string) {
+    idempotency.current.clear()
     setBundle(data)
     setActionError('')
     setConflict(false)
     setNotice(message)
     setAppendBasis('')
+    setReplaceBasis('')
+    setReplaceDrafts([newGrantForm(roles, scopeOptions)])
     setRevokeTarget(undefined)
     setRevokeReason('')
     setRevision((value) => value + 1)
@@ -104,7 +114,28 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
     event.preventDefault()
     const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null
     const mode = submitter instanceof HTMLButtonElement ? submitter.value : 'append'
-    const value = draft()
+    if (mode === 'replace') {
+      const drafts = replaceDrafts.map((item) => draft(item, replaceBasis)).filter((item): item is GrantDraft => Boolean(item))
+      if (drafts.length !== replaceDrafts.length || drafts.length === 0) {
+        setActionError('请为每份替换授权选择角色、范围、起止时间并填写依据。')
+        return
+      }
+      setBusy(true)
+      setActionError('')
+      setConflict(false)
+      try {
+        const body = { grants: drafts, basis: replaceBasis.trim(), grantRevision: bundle!.grantRevision }
+        applyBundle(await grantApi.replace(scope, memberId, body.grantRevision, body.basis, body.grants,
+          idempotency.current.keyFor(body)), '现有授权已整体替换。')
+      } catch (failure) {
+        setConflict(isGrantConflict(failure))
+        handleTenantError(failure, onExpired, setActionError)
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    const value = draft(form, appendBasis)
     if (!value) {
       setActionError('请选择角色、范围、起止时间并填写依据。')
       return
@@ -113,10 +144,8 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
     setActionError('')
     setConflict(false)
     try {
-      const data = mode === 'replace'
-        ? await grantApi.replace(scope, memberId, bundle!.grantRevision, value.basis, [value])
-        : await grantApi.append(scope, memberId, bundle!.grantRevision, value)
-      applyBundle(data, mode === 'replace' ? '现有授权已整体替换。' : '已追加一份定时授权。')
+      const body = { grantRevision: bundle!.grantRevision, ...value }
+      applyBundle(await grantApi.append(scope, memberId, body.grantRevision, value, idempotency.current.keyFor(body)), '已追加一份定时授权。')
     } catch (failure) {
       setConflict(isGrantConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -136,7 +165,8 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
     setActionError('')
     setConflict(false)
     try {
-      applyBundle(await grantApi.revokeOne(scope, memberId, revokeTarget.id, bundle!.grantRevision, submittedReason), '该份授权已撤销。')
+      const body = { grantRevision: bundle!.grantRevision, reason: submittedReason }
+      applyBundle(await grantApi.revokeOne(scope, memberId, revokeTarget.id, body.grantRevision, body.reason, idempotency.current.keyFor(body)), '该份授权已撤销。')
     } catch (failure) {
       setConflict(isGrantConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -156,7 +186,8 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
     setActionError('')
     setConflict(false)
     try {
-      applyBundle(await grantApi.revokeAll(scope, memberId, bundle!.grantRevision, submittedReason), '全部授权已撤销。')
+      const body = { grantRevision: bundle!.grantRevision, reason: submittedReason }
+      applyBundle(await grantApi.revokeAll(scope, memberId, body.grantRevision, body.reason, idempotency.current.keyFor(body)), '全部授权已撤销。')
     } catch (failure) {
       setConflict(isGrantConflict(failure))
       handleTenantError(failure, onExpired, setActionError)
@@ -181,11 +212,23 @@ export function MemberGrantsPanel({ scope, memberId, roles, scopeOptions, onExpi
       </tr>)}</tbody>
     </table></div>}
     {!canWrite && <p className="permission-note">当前账号无成员授权写入权限。</p>}
-    {canWrite && roles.length > 0 && scopeOptions.length > 0 && <form className="auth-form member-action" onSubmit={submitGrant}>
-      <h4>新增或替换定时授权</h4><GrantFields form={form} setForm={setForm} roles={roles} scopeOptions={scopeOptions} busy={busy} />
+    {bundle.permissions.canAppend && roles.length > 0 && scopeOptions.length > 0 && <form className="auth-form member-action" onSubmit={submitGrant}>
+      <h4>新增定时授权</h4><GrantFields form={form} setForm={setForm} roles={roles} scopeOptions={scopeOptions} busy={busy} />
       <label>授权依据<input required value={appendBasis} disabled={busy} onChange={(event) => setAppendBasis(event.target.value)} /></label>
-      <div className="form-actions">{bundle.permissions.canAppend && <button name="grant-write-mode" value="append" className="primary-button" disabled={busy}>追加一份</button>}
-        {bundle.permissions.canReplace && <button name="grant-write-mode" value="replace" className="quiet-button" disabled={busy}>替换全部</button>}</div>
+      <button name="grant-write-mode" value="append" className="primary-button" disabled={busy}>追加一份</button>
+    </form>}
+    {bundle.permissions.canReplace && roles.length > 0 && scopeOptions.length > 0 && <form className="auth-form member-action" onSubmit={submitGrant}>
+      <h4>替换全部授权草稿</h4>
+      {replaceDrafts.map((draft, index) => <div className="replacement-draft" key={`replacement-${index}`}>
+        <GrantFields form={draft} setForm={(next) => setReplaceDrafts((current) => current.map((item, position) => position === index ? next : item))}
+          roles={roles} scopeOptions={scopeOptions} busy={busy} />
+        {replaceDrafts.length > 1 && <button type="button" className="quiet-button" disabled={busy}
+          onClick={() => setReplaceDrafts((current) => current.filter((_, position) => position !== index))}>移除这份草稿</button>}
+      </div>)}
+      <button type="button" className="quiet-button" disabled={busy}
+        onClick={() => setReplaceDrafts((current) => [...current, newGrantForm(roles, scopeOptions)])}>增加一份草稿</button>
+      <label>替换依据<input required value={replaceBasis} disabled={busy} onChange={(event) => setReplaceBasis(event.target.value)} /></label>
+      <button name="grant-write-mode" value="replace" className="primary-button" disabled={busy}>替换全部授权</button>
     </form>}
     {bundle.permissions.canRevoke && !revokeTarget && <form className="auth-form member-action" onSubmit={revokeAll}>
       <h4>全部撤销</h4><label>撤销原因<input required value={revokeReason} disabled={busy} onChange={(event) => setRevokeReason(event.target.value)} /></label>

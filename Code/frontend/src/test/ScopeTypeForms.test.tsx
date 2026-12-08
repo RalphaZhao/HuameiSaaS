@@ -54,7 +54,7 @@ function scopeFetchMock() {
       const url = String(input)
       const method = init?.method ?? 'GET'
       if (url === '/api/tenant/workspace') return response(200, tenantScopePayload)
-      if (url.startsWith('/api/tenant/roles?')) return response(200, {
+      if (url.startsWith('/api/access/roles?')) return response(200, {
         items: [{
           id: 'role-1', code: 'tenant_admin', name: '租户管理员', description: '租户管理', surface: 'tenant_custom',
           tenantId: 'tenant-1', tenantName: '测试租户', status: 'active', version: 1,

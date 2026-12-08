@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { MemberGrantsPanel } from '../MemberGrantsPanel'
@@ -54,22 +54,30 @@ describe('MemberGrantsPanel', () => {
     expect(screen.getByText('已过期')).toBeInTheDocument()
     expect(screen.getByText('已撤销')).toBeInTheDocument()
 
-    await user.type(screen.getByLabelText('授权依据'), '新增依据')
-    fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: '2027-01-01T00:00' } })
-    fireEvent.change(screen.getByLabelText('结束时间'), { target: { value: '2027-06-01T00:00' } })
-    await user.click(screen.getByRole('button', { name: '追加一份' }))
+    const appendForm = screen.getByRole('heading', { name: '新增定时授权' }).closest('form') as HTMLFormElement
+    const append = within(appendForm)
+    await user.type(append.getByLabelText('授权依据'), '新增依据')
+    fireEvent.change(append.getByLabelText('开始时间'), { target: { value: '2027-01-01T00:00' } })
+    fireEvent.change(append.getByLabelText('结束时间'), { target: { value: '2027-06-01T00:00' } })
+    await user.click(append.getByRole('button', { name: '追加一份' }))
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'POST')).toBe(true))
-    const append = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')!
-    expect(JSON.parse(String(append[1]?.body))).toMatchObject({
+    const appendCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')!
+    expect(new Headers(appendCall[1]?.headers).get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/)
+    const appendBody = JSON.parse(String(appendCall[1]?.body)) as Record<string, unknown>
+    expect(appendBody).toMatchObject({
       grantRevision: 5, roleId: 'role-1', scopeType: 'organization', organizationId: 'organization-1', basis: '新增依据',
     })
+    expect(String(appendBody.startsAt)).toMatch(/Z$/)
+    expect(String(appendBody.endsAt)).toMatch(/Z$/)
 
-    await user.type(screen.getByLabelText('授权依据'), '替换依据')
-    await user.selectOptions(screen.getByLabelText('授权范围'), 'tenant')
-    await user.click(screen.getByRole('button', { name: '替换全部' }))
+    const replaceForm = screen.getByRole('heading', { name: '替换全部授权草稿' }).closest('form') as HTMLFormElement
+    const replace = within(replaceForm)
+    await user.type(replace.getByLabelText('替换依据'), '替换依据')
+    await user.selectOptions(replace.getByLabelText('授权范围'), 'tenant')
+    await user.click(replace.getByRole('button', { name: '替换全部授权' }))
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => call[1]?.method === 'PUT')).toBe(true))
-    const replace = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')!
-    expect(JSON.parse(String(replace[1]?.body))).toMatchObject({ basis: '替换依据', grants: [{ roleId: 'role-1', scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }] })
+    const replaceCall = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')!
+    expect(JSON.parse(String(replaceCall[1]?.body))).toMatchObject({ basis: '替换依据', grants: [{ roleId: 'role-1', scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }] })
 
     await user.click(screen.getAllByRole('button', { name: '按份撤销' })[0])
     await user.type(screen.getByLabelText('撤销原因'), '单份撤销')

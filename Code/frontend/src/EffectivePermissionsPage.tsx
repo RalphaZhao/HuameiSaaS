@@ -27,7 +27,7 @@ export function EffectivePermissionsPage({ scope, scopeOptions, onExpired }: {
     setError('')
     Promise.all([
       memberApi.list(scope, { q: '', status: '', page: 1, pageSize: 100 }, controller.signal),
-      roleApi.actionsFor(scope, controller.signal),
+      roleApi.actionsFor(scope, scope.kind === 'tenant' ? 'tenant' : 'platform', controller.signal),
     ]).then(([memberData, actionData]) => {
       setMembers(memberData.items)
       setActions(actionData.items)
@@ -59,7 +59,7 @@ export function EffectivePermissionsPage({ scope, scopeOptions, onExpired }: {
       setResult(await grantApi.effectivePermission(scope, {
         memberId, actionCode, scopeType: selectedScope.scopeType,
         organizationId: selectedScope.organizationId, storeId: selectedScope.storeId,
-        departmentId: selectedScope.departmentId, at: at || undefined,
+        departmentId: selectedScope.departmentId, at: at ? new Date(at).toISOString() : undefined,
       }))
     } catch (failure) {
       handleTenantError(failure, onExpired, setError)
@@ -90,7 +90,8 @@ export function EffectivePermissionsPage({ scope, scopeOptions, onExpired }: {
     {result && <section className={`detail-section permission-result ${result.allowed ? 'allowed' : 'denied'}`} aria-labelledby="permission-result-heading">
       <h3 id="permission-result-heading">{result.allowed ? '允许' : '拒绝'}</h3>
       <p>认证纪元 authEpoch：{result.authEpoch}</p>
-      <h4>判定原因</h4>{result.reasons.length === 0 ? <p>服务端未返回额外原因。</p> : <ul>{result.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      <h4>允许原因</h4>{result.reasons.length === 0 ? <p>无允许原因。</p> : <ul>{result.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      <h4>拒绝原因</h4>{result.deniedReasons.length === 0 ? <p>无拒绝原因。</p> : <ul>{result.deniedReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
       <h4>角色版本</h4>{result.roleVersions.length === 0 ? <p>无参与判定的有效角色。</p> : <ul>{result.roleVersions.map((role) => <li key={role.roleId}>{role.roleName} · v{role.version}</li>)}</ul>}
       <h4>范围链</h4><p>{result.scopeChain.valid ? '范围链有效' : '范围链无效'}：{result.scopeChain.message}</p>
     </section>}
