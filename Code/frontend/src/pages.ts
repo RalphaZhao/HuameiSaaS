@@ -9,6 +9,11 @@ export const groups = [
     icon: 'pulse',
     pages: [{ path: '/health', title: '服务健康', name: 'health' }],
   },
+  {
+    name: '登录与安全',
+    icon: 'grid',
+    pages: [{ path: '/sessions', title: '登录会话', name: 'sessions' }],
+  },
 ] as const
 
 export type Page = (typeof groups)[number]['pages'][number]
