@@ -204,6 +204,31 @@ function roleBase(context: RoleOptionContext): string {
   return context.kind === 'tenant' ? '/tenant/roles' : '/access/roles'
 }
 
+async function loadAllRoleOptions(
+  context: RoleOptionContext, surface: RoleSurface, signal?: AbortSignal,
+): Promise<RoleList> {
+  const items: Role[] = []
+  let page = 1
+  let permissions: RolePermissions = { canCreate: false, canEdit: false, canDisable: false, canPreview: false }
+  while (true) {
+    const params = new URLSearchParams({
+      status: 'active', surface, page: String(page), pageSize: '100',
+    })
+    if (context.kind === 'platform' && context.tenantId) params.set('tenantId', context.tenantId)
+    const data = await apiRequest<RoleList>(roleBase(context) + '?' + params.toString(), { signal })
+    items.push(...data.items)
+    permissions = {
+      canCreate: permissions.canCreate || data.permissions.canCreate,
+      canEdit: permissions.canEdit || data.permissions.canEdit,
+      canDisable: permissions.canDisable || data.permissions.canDisable,
+      canPreview: permissions.canPreview || data.permissions.canPreview,
+    }
+    if (items.length >= data.total || data.items.length === 0) {
+      return { items, total: data.total, page: 1, pageSize: items.length, permissions }
+    }
+    page += 1
+  }
+}
 export const roleApi = {
   actionsFor: (context: RoleOptionContext, surface: 'platform' | 'tenant', signal?: AbortSignal) => {
     if (context.kind === 'tenant') return apiRequest<{ items: PermissionAction[] }>('/tenant/actions', { signal })
@@ -214,7 +239,7 @@ export const roleApi = {
     const params = new URLSearchParams({
       page: String(filters.page), pageSize: String(filters.pageSize),
     })
-    if (context.kind === 'platform') params.set('surface', filters.surface)
+    params.set('surface', filters.surface)
     if (filters.q) params.set('q', filters.q)
     if (filters.status) params.set('status', filters.status)
     if (context.kind === 'platform' && filters.tenantId) params.set('tenantId', filters.tenantId)
@@ -222,23 +247,17 @@ export const roleApi = {
   },
 
   options: async (context: RoleOptionContext, signal?: AbortSignal): Promise<RoleList> => {
-    const baseParams = { status: 'active', page: '1', pageSize: '100' }
-    if (context.kind === 'tenant') {
-      return apiRequest<RoleList>(roleBase(context) + '?' + new URLSearchParams(baseParams).toString(), { signal })
-    }
-    const request = (surface: RoleSurface) => {
-      const params = new URLSearchParams({ ...baseParams, surface })
-      if (context.tenantId) params.set('tenantId', context.tenantId)
-      return apiRequest<RoleList>(roleBase(context) + '?' + params.toString(), { signal })
-    }
-    const [templates, custom] = await Promise.all([request('tenant_template'), request('tenant_custom')])
+    const [templates, custom] = await Promise.all([
+      loadAllRoleOptions(context, 'tenant_template', signal),
+      loadAllRoleOptions(context, 'tenant_custom', signal),
+    ])
     const items = [...templates.items, ...custom.items].filter((role, index, all) =>
       all.findIndex((item) => item.id === role.id) === index)
     return {
       items,
       total: items.length,
       page: 1,
-      pageSize: 100,
+      pageSize: items.length,
       permissions: {
         canCreate: templates.permissions.canCreate || custom.permissions.canCreate,
         canEdit: templates.permissions.canEdit || custom.permissions.canEdit,
@@ -247,7 +266,6 @@ export const roleApi = {
       },
     }
   },
-
   detail: (context: RoleOptionContext, id: string, signal?: AbortSignal) =>
     apiRequest<Role>(roleBase(context) + '/' + encodeURIComponent(id), { signal }),
 

@@ -113,11 +113,16 @@ describe('RolesPage', () => {
       },
     )
     vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
     render(<RolesPage context="tenant" tenantId="tenant-1" onExpired={vi.fn()} />)
 
     await screen.findByText('平台运营角色')
     const roleListCall = fetchMock.mock.calls.find((call) => String(call[0]).startsWith('/api/tenant/roles?'))
     expect(String(roleListCall?.[0]).startsWith('/api/tenant/roles?')).toBe(true)
+    expect(String(roleListCall?.[0])).toContain('surface=tenant_custom')
+    await user.click(screen.getByRole('tab', { name: '租户模板' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some((call) =>
+      String(call[0]).startsWith('/api/tenant/roles?') && String(call[0]).includes('surface=tenant_template'))).toBe(true))
     expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/actions')).toBe(true)
   })
 
