@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ActivationPage } from './ActivationPage'
 import { HealthPanel } from './HealthPanel'
 import { LoginPage, type LoginEntry } from './LoginPage'
+import { OrganizationMaintenance } from './OrganizationMaintenance'
 import { OverviewPage } from './OverviewPage'
 import { SessionsPage, type SessionApi } from './SessionsPage'
 import { TenantsPage } from './TenantsPage'
@@ -234,7 +235,22 @@ function TenantWorkspace({ account, onExpired, onLoggedOut }: {
         <OverviewPage audience="tenant" workspace={workspace} quickLinks={quickLinks} onExpired={onExpired} />
       )}
       {current.name === 'tenant-sessions' && <SessionsPage onExpired={onExpired} api={tenantSessionApi} />}
-      {current.name.startsWith('tenant-') && current.name !== 'tenant-overview' && current.name !== 'tenant-sessions' && (
+      {current.name === 'tenant-organizations' && (
+        <OrganizationMaintenance kind="organizations" scope={{ kind: 'tenant' }}
+          permissions={{ canRead: workspace.permissions.canReadOrganizations, canManage: workspace.permissions.canManageOrganizations }}
+          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+      )}
+      {current.name === 'tenant-stores' && (
+        <OrganizationMaintenance kind="stores" scope={{ kind: 'tenant' }}
+          permissions={{ canRead: workspace.permissions.canReadStores, canManage: workspace.permissions.canManageStores }}
+          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+      )}
+      {current.name === 'tenant-departments' && (
+        <OrganizationMaintenance kind="departments" scope={{ kind: 'tenant' }}
+          permissions={{ canRead: workspace.permissions.canReadDepartments, canManage: workspace.permissions.canManageDepartments }}
+          visibleScopes={workspace.visibleScopes} onExpired={onExpired} />
+      )}
+      {current.name === 'tenant-members' && (
         <section className="panel overview-panel"><p role="status">{current.title}功能正在准备中。</p></section>
       )}
     </WorkspaceShell>
