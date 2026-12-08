@@ -1,4 +1,5 @@
 import { apiRequest } from './auth'
+import type { ScopeType } from './workspace'
 
 export type MemberStatus = 'invited' | 'active' | 'disabled'
 export type InvitationDeliveryStatus = 'pending_delivery' | 'pending' | 'accepted' | 'expired' | 'revoked'
@@ -13,7 +14,8 @@ export interface MemberInvitation {
 }
 
 export interface MemberScope {
-  organizationId: string
+  scopeType: ScopeType
+  organizationId: string | null
   storeId: string | null
   departmentId: string | null
   status?: GrantStatus
@@ -57,7 +59,8 @@ export interface MemberCreateInput {
   displayName: string
   contact: string
   roleId: string
-  organizationId: string
+  scopeType: ScopeType
+  organizationId: string | null
   storeId: string | null
   departmentId: string | null
   validUntil: string | null
@@ -145,11 +148,12 @@ export const memberApi = {
       reason,
     }),
 
-  replaceScope: (scope: MemberScopeContext, id: string, version: number, roleId: string,
-    organizationId: string, storeId: string | null, departmentId: string | null, validUntil: string | null) =>
+  replaceScope: (scope: MemberScopeContext, id: string, version: number, roleId: string, scopeType: ScopeType,
+    organizationId: string | null, storeId: string | null, departmentId: string | null, validUntil: string | null) =>
     write<MemberDetail>(basePath(scope) + '/' + encodeURIComponent(id) + '/scope', 'PUT', {
       version,
       roleId,
+      scopeType,
       organizationId,
       storeId,
       departmentId,

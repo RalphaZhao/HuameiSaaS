@@ -120,8 +120,15 @@ describe('tenantGroups', () => {
   })
 
 
-  it('只有机构级范围才允许新增机构', () => {
-    const permissions = workspace({ canManageOrganizations: true }).permissions
+  it('只有 create 动作加 tenant scope 才允许新增机构', () => {
+    const permissions = workspace({
+      actions: ['tenant.organization.create'],
+      canManageOrganizations: true,
+    }).permissions
+    const tenantScope = {
+      id: 'tenant', scopeType: 'tenant' as const, organizationId: null, organizationName: '全租户', storeId: null, storeName: null,
+      departmentId: null, departmentName: null,
+    }
     const organizationScope = {
       id: 'org', scopeType: 'organization' as const, organizationId: 'org-1', organizationName: '机构 1', storeId: null, storeName: null,
       departmentId: null, departmentName: null,
@@ -130,8 +137,15 @@ describe('tenantGroups', () => {
       id: 'store', scopeType: 'store' as const, organizationId: 'org-1', organizationName: '机构 1', storeId: 'store-1', storeName: '门店 1',
       departmentId: null, departmentName: null,
     }
-    expect(canCreateOrganization(permissions, [organizationScope])).toBe(true)
+    const departmentScope = {
+      id: 'department', scopeType: 'department' as const, organizationId: 'org-1', organizationName: '机构 1', storeId: 'store-1', storeName: '门店 1',
+      departmentId: 'department-1', departmentName: '部门 1',
+    }
+    expect(canCreateOrganization(permissions, [tenantScope])).toBe(true)
+    expect(canCreateOrganization(permissions, [organizationScope])).toBe(false)
     expect(canCreateOrganization(permissions, [storeScope])).toBe(false)
+    expect(canCreateOrganization(permissions, [departmentScope])).toBe(false)
+    expect(canCreateOrganization({ ...permissions, actions: [] }, [tenantScope])).toBe(false)
   })
   it('manage-only 不显示对应页面', () => {
     const groups = tenantGroups(workspace({

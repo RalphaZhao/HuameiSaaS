@@ -45,7 +45,7 @@ const createdMember = {
   invitation: {
     id: 'invitation-1', status: 'pending_delivery', expiresAt: null, deliveredAt: null, deliveryProvider: null,
   },
-  scopes: [{ organizationId, storeId, departmentId }],
+  scopes: [{ scopeType: 'department', organizationId, storeId, departmentId }],
 }
 
 function scopeFetchMock() {
@@ -119,7 +119,7 @@ describe('tenant scope selectable forms', () => {
 
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]) === '/api/tenant/members' && call[1]?.method === 'POST')).toBe(true))
     expect(submittedBody(fetchMock, '/api/tenant/members')).toMatchObject({
-      username: 'new.member', organizationId, storeId, departmentId, roleId: 'role-1', validUntil: '2027-12-31',
+      username: 'new.member', scopeType: 'department', organizationId, storeId, departmentId, roleId: 'role-1', validUntil: '2027-12-31',
     })
   })
 

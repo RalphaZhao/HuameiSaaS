@@ -26,7 +26,7 @@ const member: MemberDetail = {
     deliveredAt: null,
     deliveryProvider: null,
   },
-  scopes: [{ organizationId: 'organization-1', storeId: null, departmentId: null }],
+  scopes: [{ scopeType: 'organization', organizationId: 'organization-1', storeId: null, departmentId: null }],
 }
 
 const permissions = {
@@ -80,5 +80,37 @@ describe('MemberManagement', () => {
     expect(await screen.findByRole('heading', { name: '受邀成员' })).toBeInTheDocument()
     expect(screen.getAllByText('测试机构').length).toBeGreaterThan(0)
     expect(screen.getByText('有效')).toBeInTheDocument()
+  })
+
+  it('成员详情中的 tenant scope 显示全租户范围', async () => {
+    const tenantMember: MemberDetail = {
+      ...member,
+      id: 'member-tenant',
+      username: 'tenant.admin',
+      displayName: '租户管理员',
+      scopes: [{ scopeType: 'tenant', organizationId: null, storeId: null, departmentId: null }],
+    }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async (input) => {
+        const url = String(input)
+        if (url.startsWith('/api/tenant/members?')) {
+          return response(200, { items: [tenantMember], total: 1, page: 1, pageSize: 20 })
+        }
+        if (url === '/api/tenant/members/member-tenant') return response(200, tenantMember)
+        throw new Error('未预期的请求：' + url)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(
+      <MemberManagement scope={{ kind: 'tenant' }} onExpired={vi.fn()} permissions={permissions}
+        visibleScopes={[]} />,
+    )
+
+    const table = await screen.findByRole('table')
+    await user.click(within(table).getByRole('button', { name: '查看详情' }))
+    expect(await screen.findByText('全租户范围')).toBeInTheDocument()
+    expect(screen.queryByText('机构授权范围（名称不可用）')).not.toBeInTheDocument()
+    expect(screen.queryByText('organization-1')).not.toBeInTheDocument()
   })
 })

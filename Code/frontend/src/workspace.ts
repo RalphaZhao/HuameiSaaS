@@ -99,9 +99,9 @@ export function hasAction(permissions: WorkspacePermissions, action: string): bo
 }
 
 export function canCreateOrganization(permissions: WorkspacePermissions, scopes: VisibleScope[]): boolean {
-  return permissions.canManageOrganizations && scopes.some((scope) =>
-    scope.scopeType === 'tenant'
-    || (scope.scopeType === 'organization' && scope.organizationId !== null && scope.storeId === null && scope.departmentId === null))
+  return permissions.canManageOrganizations
+    && permissions.actions.includes('tenant.organization.create')
+    && scopes.some((scope) => scope.scopeType === 'tenant')
 }
 
 export function tenantGroups(workspace: TenantWorkspace): MenuGroup[] {

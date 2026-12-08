@@ -197,7 +197,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
     setProfileBusy(true)
     clearActionState()
     try {
-      const result = await memberApi.replaceScope(scope, selected.id, selected.version, input.roleId,
+      const result = await memberApi.replaceScope(scope, selected.id, selected.version, input.roleId, input.scopeType,
         input.organizationId, input.storeId, input.departmentId, input.validUntil)
       updateSelected(result, '成员基础范围已替换。')
     } catch (failure) {
@@ -224,6 +224,7 @@ export function MemberManagement({ scope, permissions, visibleScopes, onExpired,
         displayName: form.displayName.trim(),
         contact: form.contact.trim(),
         roleId: input.roleId,
+        scopeType: input.scopeType,
         organizationId: input.organizationId,
         storeId: input.storeId,
         departmentId: input.departmentId,

@@ -21,6 +21,7 @@ export interface MemberFormState {
 
 export interface MemberScopeInput {
   roleId: string
+  scopeType: 'organization' | 'store' | 'department'
   organizationId: string
   storeId: string | null
   departmentId: string | null
@@ -42,9 +43,10 @@ export function newMemberForm(scopes: VisibleScope[]): MemberFormState {
 
 export function scopeInputFromForm(form: MemberFormState, visibleScopes: VisibleScope[]): MemberScopeInput | undefined {
   const chosen = visibleScopes.find((item) => item.id === form.scopeId)
-  if (!chosen || !chosen.organizationId || !form.roleId.trim()) return undefined
+  if (!chosen || chosen.scopeType === 'tenant' || !chosen.organizationId || !form.roleId.trim()) return undefined
   return {
     roleId: form.roleId.trim(),
+    scopeType: chosen.scopeType,
     organizationId: chosen.organizationId,
     storeId: chosen.storeId,
     departmentId: chosen.departmentId,
@@ -156,13 +158,18 @@ function visibleScopeLabel(scope: VisibleScope): string {
 }
 
 function memberScopeLabel(scope: MemberScope, visibleScopes: VisibleScope[]): string {
-  const match = visibleScopes.find((item) => item.organizationId === scope.organizationId
+  if (scope.scopeType === 'tenant') return '全租户范围'
+  const match = visibleScopes.find((item) => item.scopeType === scope.scopeType
+    && item.organizationId === scope.organizationId
     && item.storeId === scope.storeId && item.departmentId === scope.departmentId)
-  return match ? visibleScopeLabel(match) : '机构授权范围（名称不可用）'
+  if (match) return visibleScopeLabel(match)
+  if (scope.scopeType === 'store') return '门店授权范围（名称不可用）'
+  if (scope.scopeType === 'department') return '部门授权范围（名称不可用）'
+  return '机构授权范围（名称不可用）'
 }
 
 function scopeKey(scope: MemberScope, index: number): string {
-  return `${scope.organizationId}:${scope.storeId ?? ''}:${scope.departmentId ?? ''}:${index}`
+  return [scope.scopeType, scope.organizationId ?? 'tenant', scope.storeId ?? '-', scope.departmentId ?? '-', index].join(':')
 }
 
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
