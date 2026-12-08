@@ -1,11 +1,11 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from unittest import TestCase
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from app.models.governance import EffectivePermissionCheckInput, GrantDraft, RolePreviewRequest
-from app.services.grant_common import grant_status, scope_covers
+from app.services.grant_common import grant_status, scope_covers, utc_naive
 from app.services.tenancy_rules import TENANT_ADMIN_ACTIONS
 
 
@@ -49,6 +49,14 @@ class GovernanceUnitTests(TestCase):
         self.assertEqual(grant_status({**base, "valid_from": now + timedelta(hours=1)}, now), "pending")
         self.assertEqual(grant_status({**base, "valid_until": now - timedelta(seconds=1)}, now), "expired")
         self.assertEqual(grant_status({**base, "status": "revoked"}, now), "revoked")
+
+    def test_naive_datetimes_are_explicitly_treated_as_utc(self) -> None:
+        naive = datetime(2026, 12, 9, 0, 0, 0)
+        self.assertEqual(utc_naive(naive), naive)
+        offset = datetime(2026, 12, 9, 8, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+        self.assertEqual(utc_naive(offset), datetime(2026, 12, 9, 0, 0, 0))
+        boundary = datetime(2026, 12, 9, 0, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+        self.assertEqual(utc_naive(boundary), datetime(2026, 12, 8, 16, 0, 0))
 
     def test_default_tenant_admin_has_b4_governance_actions(self) -> None:
         self.assertTrue({

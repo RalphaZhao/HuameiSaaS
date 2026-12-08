@@ -15,22 +15,30 @@ class GovernanceAccountMySQLTests(GovernanceMySQLBase):
         }
         key = str(uuid4())
         username = "governance-account-" + secrets.token_hex(5)
+        initial_password = "Created!Pass" + secrets.token_hex(4)
         created = await self.platform.post("/platform/accounts", json={
-            "username": username, "displayName": "治理账号",
-            "contact": "governance@example.test", "roleIds": [roles["platform_operator"]],
+            "username": username, "displayName": "治理账号", "contact": "governance@example.test",
+            "initialPassword": initial_password, "roleIds": [roles["platform_operator"]],
         }, headers={"Idempotency-Key": key})
         self.assertEqual(created.status_code, 201, created.text)
         account = created.json()
         self.assertEqual(account["authEpoch"], 1)
+        self.assertNotIn(initial_password, created.text)
         replay = await self.platform.post("/platform/accounts", json={
-            "username": username, "displayName": "治理账号",
-            "contact": "governance@example.test", "roleIds": [roles["platform_operator"]],
+            "username": username, "displayName": "治理账号", "contact": "governance@example.test",
+            "initialPassword": initial_password, "roleIds": [roles["platform_operator"]],
         }, headers={"Idempotency-Key": key})
         self.assertEqual(replay.status_code, 200, replay.text)
         self.assertEqual(replay.json()["id"], account["id"])
+        self.assertNotIn(initial_password, replay.text)
+        created_client = await self.client()
+        login = await created_client.post("/auth/platform/login", json={
+            "username": username, "password": initial_password,
+        })
+        self.assertEqual(login.status_code, 200, login.text)
         conflict = await self.platform.post("/platform/accounts", json={
             "username": "governance-other", "displayName": "冲突账号",
-            "contact": "conflict@example.test", "roleIds": [],
+            "contact": "conflict@example.test", "initialPassword": initial_password, "roleIds": [],
         }, headers={"Idempotency-Key": key})
         self.assertEqual((conflict.status_code, conflict.json()["code"]), (409, "IDEMPOTENCY_CONFLICT"))
 
@@ -43,6 +51,12 @@ class GovernanceAccountMySQLTests(GovernanceMySQLBase):
             "version": 1, "displayName": "旧版本", "contact": "old@example.test",
         })
         self.assertEqual((stale.status_code, stale.json()["code"]), (409, "VERSION_CONFLICT"))
+        audit_payload = self.one(
+            "SELECT CONCAT(COALESCE(before_data, ''), COALESCE(after_data, '')) AS payload "
+            "FROM audit_events WHERE action = 'platform.account.create' AND target_id = %s",
+            (account["id"],),
+        )["payload"]
+        self.assertNotIn(initial_password, audit_payload)
 
         victim_name = "epoch-" + secrets.token_hex(5)
         create_platform_account(self.database, victim_name, "代次账号", self.password)
@@ -116,9 +130,15 @@ class GovernanceAccountMySQLTests(GovernanceMySQLBase):
 
     async def test_account_validation_and_scope_filtered_list(self) -> None:
         missing_contact = await self.platform.post("/platform/accounts", json={
-            "username": "missing-contact", "displayName": "缺联系方式", "roleIds": [],
+            "username": "missing-contact", "displayName": "缺联系方式",
+            "initialPassword": "Valid!Pass123", "roleIds": [],
         }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual((missing_contact.status_code, missing_contact.json()["code"]), (422, "VALIDATION_ERROR"))
+        weak_password = await self.platform.post("/platform/accounts", json={
+            "username": "weak-password", "displayName": "弱密码", "contact": "weak@example.test",
+            "initialPassword": "onlylowercase", "roleIds": [],
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual((weak_password.status_code, weak_password.json()["code"]), (422, "PASSWORD_POLICY"))
         tenants = await self.platform.get("/platform/accounts?page=1&pageSize=100")
         self.assertEqual(tenants.status_code, 200, tenants.text)
         self.assertGreaterEqual(tenants.json()["total"], 1)

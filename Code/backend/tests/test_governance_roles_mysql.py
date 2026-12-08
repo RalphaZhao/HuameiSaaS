@@ -107,19 +107,27 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "organizationId": self.organization_id, "storeId": None, "departmentId": None,
             "startsAt": current_start.isoformat(), "endsAt": current_end.isoformat(), "basis": "首份追加",
         }
+        missing_key = await self.platform.post(url, json=append_body)
+        self.assertEqual((missing_key.status_code, missing_key.json()["code"]), (422, "VALIDATION_ERROR"))
         appended = await self.platform.post(url, json=append_body, headers={"Idempotency-Key": key})
         self.assertEqual(appended.status_code, 200, appended.text)
         self.assertEqual(appended.json()["grantRevision"], 1)
         replay = await self.platform.post(url, json=append_body, headers={"Idempotency-Key": key})
         self.assertEqual(replay.status_code, 200, replay.text)
         self.assertEqual(replay.json()["grantRevision"], 1)
+        changed = await self.platform.post(url, json={
+            **append_body, "basis": "同键不同正文",
+        }, headers={"Idempotency-Key": key})
+        self.assertEqual((changed.status_code, changed.json()["code"]), (409, "IDEMPOTENCY_CONFLICT"))
         future = {
             "grantRevision": 1, "roleId": self.role_id, "scopeType": "store",
             "organizationId": self.organization_id, "storeId": self.store_id, "departmentId": None,
             "startsAt": future_start.isoformat(),
             "endsAt": (future_start + timedelta(days=10)).isoformat(), "basis": "未来门店授权",
         }
-        future_result = await self.platform.post(url, json=future)
+        future_result = await self.platform.post(
+            url, json=future, headers={"Idempotency-Key": str(uuid4())},
+        )
         self.assertEqual(future_result.status_code, 200, future_result.text)
         statuses = {item["basis"]: item["status"] for item in future_result.json()["grants"]}
         self.assertEqual(statuses["首份追加"], "effective")
@@ -131,7 +139,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "organizationId": self.organization_id, "storeId": self.store_id,
             "departmentId": self.department_id, "startsAt": expired_start.isoformat(),
             "endsAt": (expired_start + timedelta(days=1)).isoformat(), "basis": "过期历史",
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(expired.status_code, 200, expired.text)
         expired_id = next(item["id"] for item in expired.json()["grants"] if item["basis"] == "过期历史")
         with self.database.transaction() as connection, connection.cursor() as cursor:
@@ -152,14 +160,14 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
                  "startsAt": future_start.isoformat(),
                  "endsAt": (future_start + timedelta(days=5)).isoformat(), "basis": "计划机构授权"},
             ],
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(replacement.status_code, 200, replacement.text)
         self.assertEqual(replacement.json()["grantRevision"], 4)
         self.assertTrue(any(item["status"] == "revoked" for item in replacement.json()["grants"]))
         planned = next(item for item in replacement.json()["grants"] if item["basis"] == "计划机构授权")
         revoked = await self.platform.post(f'{url}/{planned["id"]}/revoke', json={
             "grantRevision": 4, "reason": "计划取消",
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(revoked.status_code, 200, revoked.text)
         self.assertEqual(next(item["status"] for item in revoked.json()["grants"]
                              if item["id"] == planned["id"]), "revoked")
@@ -198,7 +206,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "grantRevision": bundle["grantRevision"], "basis": "缩窄最后管理员",
             "grants": [{**current, "scopeType": "organization", "organizationId": self.organization_id,
                         "basis": "仅机构"}],
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual((denied.status_code, denied.json()["code"]), (409, "LAST_ADMIN_PROTECTED"))
         denied_audit = self.one(
             "SELECT outcome, reason, actor_account_id, target_type, target_id, happened_at "
@@ -220,7 +228,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "grantRevision": second_bundle["grantRevision"], "roleId": self.role_id,
             "scopeType": "tenant", "organizationId": None, "storeId": None, "departmentId": None,
             "startsAt": start, "endsAt": end, "basis": "第二管理员全局授权",
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual(granted.status_code, 200, granted.text)
         second_username = self.one(
             "SELECT username FROM tenant_members WHERE id = %s", (second_member,),
@@ -248,6 +256,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             return await client.post(
                 f"/tenant/members/{member_id}/grants/{grant_id}/revoke",
                 json={"grantRevision": revision, "reason": "并发撤权"},
+                headers={"Idempotency-Key": str(uuid4())},
             )
 
         first_response, second_response = await asyncio.gather(
@@ -275,7 +284,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
                 "grantRevision": 0, "roleId": self.role_id, "scopeType": "tenant",
                 "organizationId": None, "storeId": None, "departmentId": None,
                 "startsAt": start, "endsAt": end, "basis": "越权租户级",
-            },
+            }, headers={"Idempotency-Key": str(uuid4())},
         )
         self.assertEqual(
             (out_of_scope.status_code, out_of_scope.json()["code"]),
@@ -294,7 +303,7 @@ class GovernanceRoleGrantMySQLTests(GovernanceMySQLBase):
             "organizationId": self.organization_id, "storeId": second_store.json()["id"],
             "departmentId": self.department_id,
             "startsAt": start, "endsAt": end, "basis": "错配门店部门",
-        })
+        }, headers={"Idempotency-Key": str(uuid4())})
         self.assertEqual((mismatch.status_code, mismatch.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
 
         other_code, other_tenant, other_member, _ = await self.create_tenant("other")

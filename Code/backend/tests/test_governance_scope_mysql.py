@@ -1,0 +1,240 @@
+import secrets
+from uuid import uuid4
+
+from tests.governance_support import GovernanceMySQLBase
+
+
+class GovernanceScopeMySQLTests(GovernanceMySQLBase):
+    async def _create_platform_role(self, code: str, actions: list[str]) -> dict:
+        body = {
+            "code": code, "name": code, "description": "范围测试角色",
+            "surface": "platform", "tenantId": None, "actionCodes": actions, "version": 0,
+        }
+        preview = await self.platform.post("/platform/roles/new/preview", json=body)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        created = await self.platform.post("/platform/roles", json={
+            **body, "previewToken": preview.json()["previewToken"],
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        return created.json()
+
+    async def _create_tenant_role(self, tenant_id: str, code: str, actions: list[str]) -> dict:
+        body = {
+            "code": code, "name": code, "description": "租户范围测试角色",
+            "surface": "tenant_custom", "tenantId": tenant_id,
+            "actionCodes": actions, "version": 0,
+        }
+        preview = await self.platform.post("/platform/roles/new/preview", json=body)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        created = await self.platform.post("/platform/roles", json={
+            **body, "previewToken": preview.json()["previewToken"],
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        return created.json()
+
+    async def _create_scoped_platform_client(
+        self, role_id: str, *, tenant_id: str, scope_type: str,
+        organization_id: str, store_id: str | None = None,
+        department_id: str | None = None,
+    ):
+        username = "scoped-" + secrets.token_hex(5)
+        password = "Scoped!Pass" + secrets.token_hex(4)
+        created = await self.platform.post("/platform/accounts", json={
+            "username": username, "displayName": "范围账号", "contact": "scope@example.test",
+            "initialPassword": password, "roleIds": [],
+        }, headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(created.status_code, 201, created.text)
+        account = created.json()
+        bound = await self.platform.put(f'/platform/accounts/{account["id"]}/role-bindings', json={
+            "version": account["version"], "reason": "范围测试绑定",
+            "bindings": [{
+                "roleId": role_id, "tenantId": tenant_id, "scopeType": scope_type,
+                "organizationId": organization_id, "storeId": store_id,
+                "departmentId": department_id,
+            }],
+        })
+        self.assertEqual(bound.status_code, 200, bound.text)
+        client = await self.client()
+        login = await client.post("/auth/platform/login", json={
+            "username": username, "password": password,
+        })
+        self.assertEqual(login.status_code, 200, login.text)
+        return client, account
+
+    async def test_store_scope_platform_actions_effective_check_and_grants(self) -> None:
+        platform_role = await self._create_platform_role(
+            "store-scope-" + secrets.token_hex(4),
+            [
+                "platform.tenant.read", "access.role.read", "access.effective.check",
+                "tenant.organization.read", "tenant.organization.create", "tenant.organization.manage",
+                "tenant.store.read", "tenant.store.manage", "tenant.department.read",
+                "tenant.department.manage", "tenant.member.read", "tenant.member.grant.read",
+                "tenant.member.grant.manage",
+            ],
+        )
+        client, _ = await self._create_scoped_platform_client(
+            platform_role["id"], tenant_id=self.tenant_id, scope_type="store",
+            organization_id=self.organization_id, store_id=self.store_id,
+        )
+        detail = await client.get(f"/platform/tenants/{self.tenant_id}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        create_org = await client.post(f"/platform/tenants/{self.tenant_id}/organizations", json={
+            "code": "DENIED-ORG", "name": "越权机构",
+        })
+        self.assertEqual((create_org.status_code, create_org.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        update_org = await client.patch(
+            f"/platform/tenants/{self.tenant_id}/organizations/{self.organization_id}",
+            json={"version": 1, "code": "DENIED-UPDATE", "name": "越权修改"},
+        )
+        self.assertEqual((update_org.status_code, update_org.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        create_store = await client.post(f"/platform/tenants/{self.tenant_id}/stores", json={
+            "organizationId": self.organization_id, "code": "DENIED-STORE", "name": "越权门店",
+            "address": "测试地址", "confirmedBy": "王五",
+        })
+        self.assertEqual((create_store.status_code, create_store.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        legal_department = await client.post(f"/platform/tenants/{self.tenant_id}/departments", json={
+            "organizationId": self.organization_id, "storeId": self.store_id,
+            "code": "LEGAL-DEPT-" + secrets.token_hex(3), "name": "合法部门", "scope": "store",
+        })
+        self.assertEqual(legal_department.status_code, 201, legal_department.text)
+
+        tenant_role = await self._create_tenant_role(
+            self.tenant_id, "member-reader-" + secrets.token_hex(4), ["tenant.member.read"],
+        )
+        store_member, _ = await self.create_active_member(
+            "scope-store-" + secrets.token_hex(4), role_id=tenant_role["id"],
+            scope_type="store", store_id=self.store_id,
+        )
+        org_member, _ = await self.create_active_member(
+            "scope-org-" + secrets.token_hex(4), role_id=tenant_role["id"],
+            scope_type="organization",
+        )
+        bundle = await client.get(
+            f"/platform/tenants/{self.tenant_id}/members/{store_member}/grants",
+        )
+        self.assertEqual(bundle.status_code, 200, bundle.text)
+        start, end = self.grant_period()
+        appended = await client.post(
+            f"/platform/tenants/{self.tenant_id}/members/{store_member}/grants",
+            json={
+                "grantRevision": bundle.json()["grantRevision"], "roleId": tenant_role["id"],
+                "scopeType": "store", "organizationId": self.organization_id,
+                "storeId": self.store_id, "departmentId": None,
+                "startsAt": start, "endsAt": end, "basis": "门店范围追加",
+            },
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual(appended.status_code, 200, appended.text)
+        allowed = await client.post(
+            f"/platform/tenants/{self.tenant_id}/effective-permissions/check",
+            json={
+                "memberId": store_member, "actionCode": "tenant.member.read", "scopeType": "store",
+                "organizationId": self.organization_id, "storeId": self.store_id,
+            },
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertTrue(allowed.json()["allowed"])
+        denied = await client.post(
+            f"/platform/tenants/{self.tenant_id}/effective-permissions/check",
+            json={"memberId": store_member, "actionCode": "tenant.member.read", "scopeType": "tenant"},
+        )
+        self.assertEqual(denied.status_code, 200, denied.text)
+        self.assertFalse(denied.json()["allowed"])
+        self.assertIn("SCOPE_NOT_VISIBLE", denied.json()["deniedReasons"])
+
+        roles = await client.get(
+            f"/access/roles?surface=tenant_custom&tenantId={self.tenant_id}&page=1&pageSize=100",
+        )
+        self.assertEqual(roles.status_code, 200, roles.text)
+        filtered = next(item for item in roles.json()["items"] if item["id"] == tenant_role["id"])
+        self.assertEqual(filtered["affectedMemberCount"], 1)
+        members = await client.get(f'/access/roles/{tenant_role["id"]}/members')
+        self.assertEqual(members.status_code, 200, members.text)
+        self.assertEqual([item["memberId"] for item in members.json()["items"]], [store_member])
+        self.assertNotIn(org_member, [item["memberId"] for item in members.json()["items"]])
+
+    async def test_role_tenant_filtering_and_tenant_routes(self) -> None:
+        second_code, second_tenant, _, _ = await self.create_tenant("role-other")
+        first_role = await self._create_tenant_role(
+            self.tenant_id, "tenant-a-" + secrets.token_hex(4), ["tenant.member.read"],
+        )
+        second_role = await self._create_tenant_role(
+            second_tenant, "tenant-b-" + secrets.token_hex(4), ["tenant.member.read"],
+        )
+        platform_role = await self._create_platform_role(
+            "tenant-role-reader-" + secrets.token_hex(4),
+            ["platform.tenant.read", "access.action.read", "access.role.read"],
+        )
+        reader, _ = await self._create_scoped_platform_client(
+            platform_role["id"], tenant_id=self.tenant_id, scope_type="tenant",
+            organization_id=None,
+        )
+        listed = await reader.get("/access/roles?surface=tenant_custom&page=1&pageSize=100")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        ids = {item["id"] for item in listed.json()["items"]}
+        self.assertIn(first_role["id"], ids)
+        self.assertNotIn(second_role["id"], ids)
+        self.assertTrue(all(item["tenantId"] == self.tenant_id for item in listed.json()["items"]))
+        forbidden = await reader.get(
+            f"/access/roles?surface=tenant_custom&tenantId={second_tenant}&page=1&pageSize=20",
+        )
+        self.assertEqual((forbidden.status_code, forbidden.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        role_detail = await reader.get(f'/access/roles/{second_role["id"]}')
+        self.assertEqual((role_detail.status_code, role_detail.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+
+        actions = await self.tenant.get("/tenant/actions")
+        self.assertEqual(actions.status_code, 200, actions.text)
+        self.assertTrue(actions.json()["items"])
+        self.assertTrue(all(item["surface"] == "tenant_template" for item in actions.json()["items"]))
+        roles = await self.tenant.get("/tenant/roles?page=1&pageSize=100")
+        self.assertEqual(roles.status_code, 200, roles.text)
+        self.assertIn(self.role_id, {item["id"] for item in roles.json()["items"]})
+        self.assertIn(first_role["id"], {item["id"] for item in roles.json()["items"]})
+        self.assertTrue(all(item["tenantId"] == self.tenant_id for item in roles.json()["items"]))
+        self.assertNotIn(second_role["id"], {item["id"] for item in roles.json()["items"]})
+        self.assertNotEqual(second_code, self.tenant_code)
+
+    async def test_builtin_role_actions_and_role_code_conflict(self) -> None:
+        built_in = await self.platform.get("/access/roles/20000000-0000-4000-8000-000000000001")
+        self.assertEqual(built_in.status_code, 200, built_in.text)
+        built = built_in.json()
+        body = {
+            "code": built["code"], "name": built["name"], "description": "允许修改说明",
+            "surface": "platform", "tenantId": None,
+            "actionCodes": built["actionCodes"][:-1], "version": built["version"],
+        }
+        preview = await self.platform.post("/platform/roles/20000000-0000-4000-8000-000000000001/preview", json=body)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        rejected = await self.platform.patch(
+            "/platform/roles/20000000-0000-4000-8000-000000000001",
+            json={**body, "previewToken": preview.json()["previewToken"]},
+        )
+        self.assertEqual((rejected.status_code, rejected.json()["code"]), (409, "BUILT_IN_ROLE_PROTECTED"))
+        audit = self.one(
+            "SELECT outcome, reason, request_id FROM audit_events WHERE request_id = %s",
+            (rejected.headers["X-Request-ID"],),
+        )
+        self.assertEqual((audit["outcome"], audit["reason"]), ("rejected", "BUILT_IN_ROLE_PROTECTED"))
+
+        first = await self._create_platform_role(
+            "conflict-a-" + secrets.token_hex(4), ["access.action.read"],
+        )
+        second = await self._create_platform_role(
+            "conflict-b-" + secrets.token_hex(4), ["access.action.read"],
+        )
+        update = {
+            "code": second["code"], "name": first["name"], "description": first["description"],
+            "surface": "platform", "tenantId": None,
+            "actionCodes": first["actionCodes"], "version": first["version"],
+        }
+        conflict_preview = await self.platform.post(f'/platform/roles/{first["id"]}/preview', json=update)
+        self.assertEqual(conflict_preview.status_code, 200, conflict_preview.text)
+        conflict = await self.platform.patch(f'/platform/roles/{first["id"]}', json={
+            **update, "previewToken": conflict_preview.json()["previewToken"],
+        })
+        self.assertEqual((conflict.status_code, conflict.json()["code"]), (409, "ROLE_CONFLICT"))
+        conflict_audit = self.one(
+            "SELECT outcome, reason FROM audit_events WHERE request_id = %s",
+            (conflict.headers["X-Request-ID"],),
+        )
+        self.assertEqual((conflict_audit["outcome"], conflict_audit["reason"]), ("rejected", "ROLE_CONFLICT"))
