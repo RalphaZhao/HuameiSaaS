@@ -34,8 +34,12 @@ platform_router = APIRouter(prefix="/platform", route_class=AccessRoute, tags=["
 tenant_role_router = APIRouter(prefix="/tenant", route_class=AccessRoute, tags=["租户角色与动作"])
 
 
-def _tokens(request: Request) -> tuple[str | None, str | None]:
-    return request.cookies.get(PLATFORM_COOKIE), request.cookies.get(TENANT_COOKIE)
+def _platform_tokens(request: Request) -> tuple[str | None, None]:
+    return request.cookies.get(PLATFORM_COOKIE), None
+
+
+def _tenant_tokens(request: Request) -> tuple[None, str | None]:
+    return None, request.cookies.get(TENANT_COOKIE)
 
 
 def _action_surface(value: str) -> str:
@@ -71,9 +75,76 @@ def tenant_roles(
     )
 
 
+@tenant_role_router.post("/roles", response_model=Role, status_code=201)
+def tenant_create_role(data: RoleWriteInput, service: Service, request: Request) -> Role:
+    return service.save(
+        None, None, request.cookies.get(TENANT_COOKIE), request.state.request_id, data,
+    )
+
+
+@tenant_role_router.post("/roles/revision-preview", response_model=RolePreview)
+@tenant_role_router.post("/roles/new/preview", response_model=RolePreview, include_in_schema=False)
+def tenant_revision_preview(
+    data: RolePreviewRequest, service: Service, request: Request,
+) -> RolePreview:
+    role_id = str(data.role_id) if data.role_id else None
+    return service.preview(
+        role_id, None, request.cookies.get(TENANT_COOKIE), request.state.request_id, data,
+    )
+
+
+@tenant_role_router.get("/roles/options", response_model=RoleList)
+def tenant_role_options(service: Service, request: Request) -> RoleList:
+    return service.list_roles(
+        "tenant", None, request.cookies.get(TENANT_COOKIE), query="", status="active",
+        tenant_id=None, page=1, page_size=100,
+    )
+
+
 @tenant_role_router.get("/roles/{role_id}", response_model=Role)
 def tenant_role_detail(role_id: UUID, service: Service, request: Request) -> Role:
-    return service.detail(role_id=str(role_id), platform_token=None, tenant_token=request.cookies.get(TENANT_COOKIE))
+    return service.detail(
+        role_id=str(role_id), platform_token=None,
+        tenant_token=request.cookies.get(TENANT_COOKIE),
+    )
+
+
+@tenant_role_router.put("/roles/{role_id}", response_model=Role)
+@tenant_role_router.patch("/roles/{role_id}", response_model=Role, include_in_schema=False)
+def tenant_update_role(
+    role_id: UUID, data: RoleWriteInput, service: Service, request: Request,
+) -> Role:
+    return service.save(
+        str(role_id), None, request.cookies.get(TENANT_COOKIE), request.state.request_id, data,
+    )
+
+
+@tenant_role_router.post("/roles/{role_id}/preview", response_model=RolePreview)
+def tenant_role_preview(
+    role_id: UUID, data: RolePreviewRequest, service: Service, request: Request,
+) -> RolePreview:
+    return service.preview(
+        str(role_id), None, request.cookies.get(TENANT_COOKIE), request.state.request_id, data,
+    )
+
+
+@tenant_role_router.post("/roles/{role_id}/status", response_model=Role)
+def tenant_role_status(
+    role_id: UUID, data: RoleStatusChange, service: Service, request: Request,
+) -> Role:
+    return service.change_status(
+        str(role_id), None, request.cookies.get(TENANT_COOKIE), request.state.request_id, data,
+    )
+
+
+@tenant_role_router.get("/roles/{role_id}/members", response_model=RoleMemberList)
+def tenant_role_members(role_id: UUID, service: Service, request: Request) -> RoleMemberList:
+    return service.members(str(role_id), None, request.cookies.get(TENANT_COOKIE))
+
+
+@tenant_role_router.get("/roles/{role_id}/versions", response_model=RoleVersionList)
+def tenant_role_versions(role_id: UUID, service: Service, request: Request) -> RoleVersionList:
+    return service.versions(str(role_id), None, request.cookies.get(TENANT_COOKIE))
 
 
 @access_router.get("/actions", response_model=ActionList)
@@ -81,7 +152,7 @@ def actions(
     service: Service, request: Request,
     surface: Annotated[str, Query()] = "platform",
 ) -> ActionList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.actions(_action_surface(surface), platform, tenant)
 
 
@@ -90,7 +161,7 @@ def platform_actions(
     service: Service, request: Request,
     surface: Annotated[str, Query()] = "platform",
 ) -> ActionList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.actions(_action_surface(surface), platform, tenant)
 
 
@@ -104,7 +175,7 @@ def roles(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> RoleList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.list_roles(
         _role_surface(surface), platform, tenant, query=q, status=status,
         tenant_id=tenant_id, page=page, page_size=page_size,
@@ -121,7 +192,7 @@ def platform_roles(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
 ) -> RoleList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.list_roles(
         _role_surface(surface), platform, tenant, query=q, status=status,
         tenant_id=tenant_id, page=page, page_size=page_size,
@@ -131,7 +202,7 @@ def platform_roles(
 @access_router.post("/roles", response_model=Role, status_code=201)
 @platform_router.post("/roles", response_model=Role, status_code=201, include_in_schema=False)
 def create_role(data: RoleWriteInput, service: Service, request: Request) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.save(None, platform, tenant, request.state.request_id, data)
 
 
@@ -140,32 +211,32 @@ def create_role(data: RoleWriteInput, service: Service, request: Request) -> Rol
 def revision_preview(
     data: RolePreviewRequest, service: Service, request: Request,
 ) -> RolePreview:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     role_id = str(data.role_id) if data.role_id else None
     return service.preview(role_id, platform, tenant, request.state.request_id, data)
 
 
 @access_router.get("/roles/{role_id}", response_model=Role)
 def role_detail(role_id: UUID, service: Service, request: Request) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.detail(str(role_id), platform, tenant)
 
 
 @platform_router.get("/roles/{role_id}", response_model=Role, include_in_schema=False)
 def platform_role_detail(role_id: UUID, service: Service, request: Request) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.detail(str(role_id), platform, tenant)
 
 
 @access_router.put("/roles/{role_id}", response_model=Role)
 def update_role(role_id: UUID, data: RoleWriteInput, service: Service, request: Request) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.save(str(role_id), platform, tenant, request.state.request_id, data)
 
 
 @platform_router.patch("/roles/{role_id}", response_model=Role, include_in_schema=False)
 def platform_update_role(role_id: UUID, data: RoleWriteInput, service: Service, request: Request) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.save(str(role_id), platform, tenant, request.state.request_id, data)
 
 
@@ -173,7 +244,7 @@ def platform_update_role(role_id: UUID, data: RoleWriteInput, service: Service, 
 def platform_role_preview(
     role_id: UUID, data: RolePreviewRequest, service: Service, request: Request,
 ) -> RolePreview:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.preview(str(role_id), platform, tenant, request.state.request_id, data)
 
 
@@ -182,19 +253,19 @@ def platform_role_preview(
 def role_status(
     role_id: UUID, data: RoleStatusChange, service: Service, request: Request,
 ) -> Role:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.change_status(str(role_id), platform, tenant, request.state.request_id, data)
 
 
 @access_router.get("/roles/{role_id}/members", response_model=RoleMemberList)
 @platform_router.get("/roles/{role_id}/members", response_model=RoleMemberList, include_in_schema=False)
 def role_members(role_id: UUID, service: Service, request: Request) -> RoleMemberList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.members(str(role_id), platform, tenant)
 
 
 @access_router.get("/roles/{role_id}/versions", response_model=RoleVersionList)
 @platform_router.get("/roles/{role_id}/versions", response_model=RoleVersionList, include_in_schema=False)
 def role_versions(role_id: UUID, service: Service, request: Request) -> RoleVersionList:
-    platform, tenant = _tokens(request)
+    platform, tenant = _platform_tokens(request)
     return service.versions(str(role_id), platform, tenant)

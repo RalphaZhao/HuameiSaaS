@@ -103,7 +103,7 @@ POST           /platform/tenants/{tenantId}/members/{id}/status
 PUT            /platform/tenants/{tenantId}/members/{id}/scope
 ```
 
-组织与成员写作均执行动作权限和可见范围双重校验、版本冲突校验、父子链校验及成功事务内审计。具备 `tenant.organization.create` 且持有 `scope_type=tenant` 有效授权的租户管理员可创建本租户机构；门店或部门窄范围授权只能查看父对象，不能创建机构、修改父对象或扩大授权。 旧库可由 007 迁移为符合条件的首位管理员补齐租户级范围，也可通过 `assign-tenant-admin-scope --tenant-code --username` 受控补授。成员创建使用租户幂等键，邀请由受控 provider 投递且响应不含令牌。停用成员会立即撤销其租户会话；停用或缩小最后一位 `tenant_admin` 返回 `LAST_ADMIN_PROTECTED`；成员授权不能扩大操作者自身的动作或数据范围。
+组织与成员写作均执行动作权限和可见范围双重校验、版本冲突校验、父子链校验及成功事务内审计。具备 `tenant.organization.create` 且持有 `scope_type=tenant` 有效授权的租户管理员可创建本租户机构；门店或部门窄范围授权只能查看父对象，不能创建机构、修改父对象或扩大授权。 旧库可由 007 迁移为符合条件的首位管理员补齐租户级范围，也可通过 `assign-tenant-admin-scope --tenant-code --username` 受控补授。成员创建使用租户幂等键，邀请由受控 provider 投递且响应不含令牌。停用成员会立即撤销其租户会话；停用或缩小最后一位 `tenant_admin` 返回 `LAST_ADMIN_PROTECTED`；成员授权不能扩大操作者自身的动作或数据范围。授权 append/replace/revoke/revoke-all 请求必须携带 `Idempotency-Key`；Header 在路由层可缺省，但服务层会返回 `428 IDEMPOTENCY_REQUIRED`。幂等摘要包含租户、成员、操作、适用 grant ID 和正文，同 key 不同资源返回 `409 IDEMPOTENCY_CONFLICT`。
 ## 测试
 
 集成测试会在目标库创建表、账号、租户及审计记录。请使用专用测试库，将其连接地址通过 `HUAMEI_TEST_MYSQL_URL` 注入后运行：

@@ -311,3 +311,70 @@ class GovernanceScopeMySQLTests(GovernanceMySQLBase):
             (conflict.headers["X-Request-ID"],),
         )
         self.assertEqual((conflict_audit["outcome"], conflict_audit["reason"]), ("rejected", "ROLE_CONFLICT"))
+
+
+    async def test_dual_cookie_route_domains_and_tenant_role_subroutes(self) -> None:
+        combined = await self.client()
+        platform_login = await combined.post("/auth/platform/login", json={
+            "username": self.platform_username, "password": self.password,
+        })
+        tenant_login = await combined.post("/tenant/auth/login", json={
+            "tenantCode": self.tenant_code, "username": self.tenant_username,
+            "password": self.password,
+        })
+        self.assertEqual(platform_login.status_code, 200, platform_login.text)
+        self.assertEqual(tenant_login.status_code, 200, tenant_login.text)
+
+        tenant_roles = await combined.get("/tenant/roles?page=1&pageSize=100")
+        self.assertEqual(tenant_roles.status_code, 200, tenant_roles.text)
+        self.assertTrue(all(item["tenantId"] == self.tenant_id for item in tenant_roles.json()["items"]))
+        options = await combined.get("/tenant/roles/options")
+        self.assertEqual(options.status_code, 200, options.text)
+        self.assertIn(self.role_id, {item["id"] for item in options.json()["items"]})
+        self.assertTrue(all(item["status"] == "active" for item in options.json()["items"]))
+        members = await combined.get(f"/tenant/roles/{self.role_id}/members")
+        self.assertEqual(members.status_code, 200, members.text)
+        self.assertIn(self.tenant_member_id, {str(item["memberId"]) for item in members.json()["items"]})
+        versions = await combined.get(f"/tenant/roles/{self.role_id}/versions")
+        self.assertEqual(versions.status_code, 200, versions.text)
+        self.assertTrue(versions.json()["items"])
+        actions = await combined.get("/tenant/actions")
+        self.assertEqual(actions.status_code, 200, actions.text)
+        self.assertTrue(all(item["surface"] == "tenant_template" for item in actions.json()["items"]))
+
+        platform_roles = await combined.get("/access/roles?surface=platform&page=1&pageSize=100")
+        self.assertEqual(platform_roles.status_code, 200, platform_roles.text)
+        self.assertTrue(all(item["tenantId"] is None for item in platform_roles.json()["items"]))
+        global_role_id = "20000000-0000-4000-8000-000000000001"
+        cross_surface = await combined.get(f"/tenant/roles/{global_role_id}")
+        self.assertEqual((cross_surface.status_code, cross_surface.json()["code"]), (404, "RESOURCE_NOT_FOUND"))
+        self.assertEqual((await self.tenant.get("/access/roles")).status_code, 401)
+        self.assertEqual((await self.tenant.get("/platform/roles")).status_code, 401)
+        self.assertEqual((await self.platform.get("/tenant/roles")).status_code, 401)
+
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE platform_accounts SET auth_epoch = auth_epoch + 1 WHERE id = %s",
+                (self.platform_account_id,),
+            )
+        stale_platform = await combined.get("/access/roles")
+        self.assertEqual(
+            (stale_platform.status_code, stale_platform.json()["code"]),
+            (401, "AUTH_EPOCH_STALE"),
+        )
+        self.assertEqual((await combined.get("/tenant/roles")).status_code, 200)
+        relogin = await combined.post("/auth/platform/login", json={
+            "username": self.platform_username, "password": self.password,
+        })
+        self.assertEqual(relogin.status_code, 200, relogin.text)
+        with self.database.transaction() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE tenant_members SET auth_epoch = auth_epoch + 1 WHERE id = %s",
+                (self.tenant_member_id,),
+            )
+        stale_tenant = await combined.get("/tenant/roles")
+        self.assertEqual(
+            (stale_tenant.status_code, stale_tenant.json()["code"]),
+            (401, "AUTH_EPOCH_STALE"),
+        )
+        self.assertEqual((await combined.get("/access/roles")).status_code, 200)
