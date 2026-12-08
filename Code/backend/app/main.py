@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from app.config import Settings
 from app.database import Database
+from app.routes.account_governance import router as account_governance_router
 from app.routes.auth import router as auth_router
 from app.routes.health import router as health_router
 from app.routes.member_access import (
@@ -12,6 +13,7 @@ from app.routes.organization_access import (
 )
 from app.routes.tenant_auth import router as tenant_auth_router
 from app.routes.tenants import router as platform_tenant_upstream_router
+from app.services.account_governance import AccountGovernanceService
 from app.services.auth import AuthService
 from app.services.departments import DepartmentService
 from app.services.members import MemberService
@@ -27,6 +29,7 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     database = Database(settings.mysql_url.get_secret_value()) if settings.mysql_url else None
     app.state.auth_service = AuthService(database) if database else None
+    app.state.account_governance_service = AccountGovernanceService(database) if database else None
     app.state.tenant_service = TenantService(database) if database else None
     app.state.tenant_auth_service = TenantAuthService(database) if database else None
     app.state.workspace_service = WorkspaceService(database) if database else None
@@ -35,6 +38,7 @@ def create_app() -> FastAPI:
     app.state.member_service = MemberService(database, settings) if database else None
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(account_governance_router)
     app.include_router(platform_tenant_upstream_router)
     app.include_router(tenant_auth_router)
     app.include_router(tenant_router)
