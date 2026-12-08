@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { subscribeReauth } from '../auth'
 import { managedSessionApi } from '../security'
 import { SessionsPage, type SessionApi } from '../SessionsPage'
 
@@ -71,16 +72,39 @@ describe('B5 会话范围与撤销', () => {
   it('平台租户成员会话使用租户上下文路径', async () => {
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(response(200, { items: [] }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(response(200, { revokedCount: 1 }))
+      .mockResolvedValueOnce(response(200, { revokedCount: 2 }))
     vi.stubGlobal('fetch', fetchMock)
     const api = managedSessionApi('platform', 'member-1', 'tenant-1')
     await api.sessions()
+    await api.revoke('session-1', '单会话撤销')
     await api.revokeAll('管理员撤销')
 
     expect(fetchMock.mock.calls[0][0]).toBe('/api/platform/tenants/tenant-1/members/member-1/sessions')
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/platform/tenants/tenant-1/members/member-1/sessions/revoke')
-    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
-      sessionId: null, reason: '管理员撤销',
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/platform/tenants/tenant-1/members/member-1/sessions/session-1/revoke')
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/platform/tenants/tenant-1/members/member-1/sessions/revoke-all')
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ reason: '管理员撤销' })
+  })
+
+  it('会话撤销 428 只使用后端真实 reauth 上下文重试', async () => {
+    const details = { reauth: {
+      actionCode: 'platform.session.revoke', resourceType: 'account_sessions', resourceId: 'account-1',
+      surface: 'platform', method: 'POST', path: '/platform/accounts/account-1/sessions/revoke-all',
+    } }
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(428, { code: 'REAUTH_REQUIRED', message: '需要复核', details }))
+      .mockResolvedValueOnce(response(200, { revokedCount: 2 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const unsubscribe = subscribeReauth(async (prompt) => {
+      expect(prompt.request?.actionCode).toBe('platform.session.revoke')
+      expect(prompt.request?.resourceType).toBe('account_sessions')
+      return 'session-proof'
     })
+    try {
+      await managedSessionApi('platform', 'account-1').revokeAll('安全处置')
+      expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Reauth-Proof')).toBe('session-proof')
+    } finally {
+      unsubscribe()
+    }
   })
 })

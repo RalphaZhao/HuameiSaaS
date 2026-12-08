@@ -56,7 +56,7 @@ describe('B5 双 Cookie 路由隔离', () => {
       const url = String(input)
       if (url === '/api/tenant/auth/me') return response(200, tenantWorkspace)
       if (url === '/api/tenant/workspace') return response(200, tenantWorkspace)
-      if (url.startsWith('/api/tenant/audit-logs?')) return response(200, {
+      if (url.startsWith('/api/tenant/audit-events?')) return response(200, {
         items: [], total: 0, page: 1, pageSize: 20,
         permissions: { canRead: true, canExport: false },
       })

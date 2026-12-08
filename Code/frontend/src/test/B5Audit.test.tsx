@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { auditApi } from '../audit'
 import { AuditPage } from '../AuditPage'
 
 function response(status: number, body: object): Response {
@@ -32,6 +33,7 @@ describe('B5 操作记录', () => {
     render(<AuditPage audience="tenant" onExpired={vi.fn()} />)
 
     expect(await screen.findByText('tenant.member.status')).toBeInTheDocument()
+    expect(fetchMock.mock.calls[0][0]).toMatch(/^\/api\/tenant\/audit-events\?/)
     expect(screen.getByText('历史快照缺失')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '详情' }))
     expect(await screen.findByText('该历史记录未采集字段快照，无法展示修改前后的值。')).toBeInTheDocument()
@@ -50,5 +52,40 @@ describe('B5 操作记录', () => {
     expect(await screen.findByText('当前账号无权限查看操作记录。')).toBeInTheDocument()
     expect(screen.queryByText('暂无符合条件的操作记录。')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'CSV 导出' })).not.toBeInTheDocument()
+  })
+
+  it('使用真实审计路径与角色/策略版本参数', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(response(200, {
+        items: [], total: 0, page: 1, pageSize: 20,
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    await auditApi.list('platform', {
+      from: '2026-01-01T00:00:00Z', to: '2026-01-02T00:00:00Z', action: 'role.update',
+      outcome: 'rejected', actor: 'operator', target: 'member-1', snapshotStatus: 'complete',
+      roleVersion: '7', policyVersion: '9', page: 1, pageSize: 20,
+    })
+    const url = String(fetchMock.mock.calls[0][0])
+    expect(url).toContain('/api/platform/audit-events?')
+    expect(url).toContain('startAt=2026-01-01T00%3A00%3A00Z')
+    expect(url).toContain('endAt=2026-01-02T00%3A00%3A00Z')
+    expect(url).toContain('roleVersion=7')
+    expect(url).toContain('policyVersion=9')
+    expect(url).toContain('outcome=rejected')
+  })
+
+  it('保留 rejected，未知结果不归为成功', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, {
+      items: [
+        { ...item, id: 'audit-rejected', outcome: 'rejected' },
+        { ...item, id: 'audit-unknown', outcome: 'future_outcome' },
+      ],
+      total: 2, page: 1, pageSize: 20,
+    })))
+    const result = await auditApi.list('tenant', {
+      from: '', to: '', action: '', outcome: '', actor: '', target: '',
+      snapshotStatus: '', roleVersion: '', policyVersion: '', page: 1, pageSize: 20,
+    })
+    expect(result.items.map((record) => record.outcome)).toEqual(['rejected', 'unknown'])
   })
 })

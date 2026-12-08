@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { subscribeReauth } from '../auth'
 import { exportApi } from '../audit'
@@ -17,50 +18,74 @@ const baseTask = {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('B5 CSV 导出', () => {
-  it('过期和撤销任务不提供下载，权限丢失时不显示生成按钮', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, {
-      items: [
-        { ...baseTask, status: 'expired' },
-        { ...baseTask, id: 'export-2', status: 'revoked' },
-      ],
-      permissions: { canGenerate: false, canDownload: false, canRevoke: false },
-    })))
-    render(<CsvExportPanel context={{ audience: 'tenant', kind: 'audit' }} onExpired={vi.fn()} />)
+  it('会话任务展示过期和撤销状态，过期任务不提供下载', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(response(201, { ...baseTask, status: 'expired' }))
+      .mockResolvedValueOnce(response(201, { ...baseTask, id: 'export-2', status: 'revoked' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<CsvExportPanel context={{ audience: 'tenant', kind: 'audit' }} canGenerate onExpired={vi.fn()} />)
 
+    await user.click(screen.getByRole('button', { name: '生成 CSV' }))
     expect(await screen.findByText('已过期')).toBeInTheDocument()
-    expect(screen.getByText('已撤销')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '生成 CSV' }))
+    expect(await screen.findByText('已撤销')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '下载' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '生成 CSV' })).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/tenant/exports/audit-events')
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ 'Content-Type': 'application/json' })
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Idempotency-Key')).toBeTruthy()
   })
 
-  it('下载 428 时获取证明并重试原请求，不渲染私有路径', async () => {
+  it('下载发送 POST JSON，428 时按真实 reauth 上下文复核后重试', async () => {
+    const details = { reauth: {
+      actionCode: 'tenant.export.download', resourceType: 'export_job', resourceId: 'export-1',
+      surface: 'tenant', method: 'POST', path: '/tenant/exports/export-1/download',
+    } }
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(response(428, { code: 'REAUTH_REQUIRED', message: '下载需要复核' }))
-      .mockResolvedValueOnce(new Response(new Blob(['id,name\n1,成员甲'], { type: 'text/csv' }), { status: 200 }))
+      .mockResolvedValueOnce(response(428, { code: 'REAUTH_REQUIRED', message: '下载需要复核', details }))
+      .mockResolvedValueOnce(new Response(new Blob(['id,name\r\n1,成员甲'], { type: 'text/csv' }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-    const unsubscribe = subscribeReauth(async () => 'download-proof')
+    const unsubscribe = subscribeReauth(async (prompt) => {
+      expect(prompt.request?.actionCode).toBe('tenant.export.download')
+      expect(prompt.request?.surface).toBe('tenant')
+      return 'download-proof'
+    })
     try {
       const blob = await exportApi.download({ audience: 'tenant', kind: 'audit' }, 'export-1')
       expect(blob).toBeInstanceOf(Blob)
-      expect(fetchMock.mock.calls[0][0]).toBe('/api/tenant/audit-logs/exports/export-1/download')
+      expect(fetchMock.mock.calls[0][0]).toBe('/api/tenant/exports/export-1/download')
+      expect(fetchMock.mock.calls[0][1]?.method).toBe('POST')
+      expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Content-Type')).toBe('application/json')
       expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Reauth-Proof')).toBe('download-proof')
     } finally {
       unsubscribe()
     }
   })
 
-  it('生成任务发送复核证明并保留可重试状态', async () => {
+  it('生成任务使用稳定幂等键并发送真实复核上下文', async () => {
+    const details = { reauth: {
+      actionCode: 'platform.export.generate', resourceType: 'export_member_directory', resourceId: 'tenant-1',
+      surface: 'platform', method: 'POST', path: '/platform/exports/member-directory',
+    } }
     const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
-      .mockResolvedValueOnce(response(428, { code: 'REAUTH_REQUIRED', message: '生成需要复核' }))
-      .mockResolvedValueOnce(response(202, { ...baseTask, status: 'pending' }))
+      .mockResolvedValueOnce(response(428, { code: 'REAUTH_REQUIRED', message: '生成需要复核', details }))
+      .mockResolvedValueOnce(response(201, { ...baseTask, kind: 'member_directory', status: 'pending' }))
     vi.stubGlobal('fetch', fetchMock)
     const unsubscribe = subscribeReauth(async () => 'generate-proof')
     try {
-      const task = await exportApi.create({ audience: 'platform', kind: 'members', tenantId: 'tenant-1' })
+      const task = await exportApi.create({ audience: 'platform', kind: 'members', tenantId: 'tenant-1' }, 'idem-1')
       expect(task.status).toBe('pending')
+      expect(fetchMock.mock.calls[0][0]).toBe('/api/platform/exports/member-directory')
+      expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Idempotency-Key')).toBe('idem-1')
       expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Reauth-Proof')).toBe('generate-proof')
     } finally {
       unsubscribe()
     }
+  })
+
+  it('无导出权限时不渲染生成按钮', () => {
+    render(<CsvExportPanel context={{ audience: 'tenant', kind: 'audit' }} onExpired={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: '生成 CSV' })).not.toBeInTheDocument()
+    expect(screen.getByText('本会话尚未创建导出任务。')).toBeInTheDocument()
   })
 })
